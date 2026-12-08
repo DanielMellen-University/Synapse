@@ -65,9 +65,13 @@ pub fn cross_entropy(
                     }
                     let normalization = LogSoftmax::new(values.iter().copied());
                     for (i, (&value, gradient)) in values.iter().zip(output).enumerate() {
-                        let probability = normalization.apply(value).exp();
-                        let label = f64::from(i == target as usize);
-                        *gradient = ((probability - label) * scale) as f32;
+                        let log_probability = normalization.apply(value);
+                        let difference = if i == target as usize {
+                            log_probability.exp_m1()
+                        } else {
+                            log_probability.exp()
+                        };
+                        *gradient = (difference * scale) as f32;
                     }
                 }
                 Tensor::from_vec(&dense.shape, gradient)

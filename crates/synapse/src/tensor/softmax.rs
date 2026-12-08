@@ -57,10 +57,22 @@ pub(super) struct LogSoftmax {
 impl LogSoftmax {
     pub(super) fn new(values: impl Iterator<Item = f32> + Clone) -> Self {
         let maximum = f64::from(values.clone().fold(f32::NEG_INFINITY, f32::max));
-        let sum: f64 = values.map(|value| (f64::from(value) - maximum).exp()).sum();
+        // Keep one unit term out of the sum to preserve small tails in ln(1 + sum).
+        let mut seen_maximum = false;
+        let tail: f64 = values
+            .map(|value| {
+                let shifted = f64::from(value) - maximum;
+                if shifted == 0.0 && !seen_maximum {
+                    seen_maximum = true;
+                    0.0
+                } else {
+                    shifted.exp()
+                }
+            })
+            .sum();
         Self {
             maximum,
-            log_sum: sum.ln(),
+            log_sum: tail.ln_1p(),
         }
     }
 
