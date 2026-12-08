@@ -1,7 +1,7 @@
 use synapse::{
     Tensor,
     nn::{Linear, Module},
-    optim::{Optimizer, Sgd, SgdConfig},
+    optim::{AdamW, AdamWConfig, Optimizer, Sgd, SgdConfig},
 };
 
 #[test]
@@ -103,4 +103,45 @@ fn sgd_adds_weight_decay_before_accumulating_momentum() {
     optimizer.step(model.named_parameters_mut()).unwrap();
     assert_eq!(model.parameters()[0].tensor().to_vec(), [0.625]);
     assert_eq!(optimizer.state()["weight"].velocity, [1.5]);
+}
+
+#[test]
+fn adamw_matches_a_bias_corrected_step_with_decoupled_weight_decay() {
+    let weight = Tensor::from_vec(&[1, 2], vec![2.0, -1.0]).unwrap();
+    let bias = Tensor::from_vec(&[1], vec![0.5]).unwrap();
+    let mut model = Linear::from_tensors(weight, Some(bias)).unwrap();
+    let input = Tensor::from_vec(&[2], vec![3.0, -4.0]).unwrap();
+    model
+        .forward(&input)
+        .unwrap()
+        .sum_tensor()
+        .backward()
+        .unwrap();
+
+    let mut optimizer = AdamW::new(AdamWConfig {
+        learning_rate: 0.25,
+        betas: (0.5, 0.75),
+        eps: 0.5,
+        weight_decay: 0.5,
+    })
+    .unwrap();
+    optimizer.step(model.named_parameters_mut()).unwrap();
+    let parameters = model.parameters();
+    let weights = parameters[0].tensor().to_vec();
+    assert!((weights[0] - (1.75 - 0.25 * 3.0 / 3.5)).abs() < 1e-7);
+    assert!((weights[1] - (-0.875 + 0.25 * 4.0 / 4.5)).abs() < 1e-7);
+    assert!((parameters[1].tensor().to_vec()[0] - (0.4375 - 0.25 / 1.5)).abs() < 1e-7);
+
+    let state = &optimizer.state()["weight"];
+    assert_eq!(state.shape, [1, 2]);
+    assert_eq!(state.step, 1);
+    assert_eq!(state.first_moment, [1.5, -2.0]);
+    assert_eq!(state.second_moment, [2.25, 4.0]);
+    assert!(
+        optimizer
+            .state()
+            .keys()
+            .map(String::as_str)
+            .eq(["bias", "weight"])
+    );
 }

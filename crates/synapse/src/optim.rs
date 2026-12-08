@@ -4,8 +4,10 @@ use std::{collections::HashSet, error::Error, fmt};
 
 use crate::{Tensor, nn::Parameter};
 
+mod adamw;
 mod sgd;
 
+pub use adamw::{AdamW, AdamWConfig, AdamWParameterState};
 pub use sgd::{Sgd, SgdConfig, SgdParameterState};
 
 /// Updates trainable parameters using their accumulated gradients.
@@ -35,6 +37,8 @@ pub enum OptimizerError {
         expected: Vec<usize>,
         actual: Vec<usize>,
     },
+    /// A parameter's AdamW step counter cannot be incremented.
+    StepOverflow { name: String },
 }
 
 impl fmt::Display for OptimizerError {
@@ -50,6 +54,7 @@ impl fmt::Display for OptimizerError {
                 f,
                 "parameter {name:?} has shape {actual:?}, expected {expected:?} from optimizer state"
             ),
+            Self::StepOverflow { name } => write!(f, "AdamW step counter overflow for {name:?}"),
         }
     }
 }
