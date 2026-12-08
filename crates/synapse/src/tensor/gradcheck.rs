@@ -25,12 +25,14 @@ impl Default for GradCheckOptions {
 /// A failed evaluation or gradient comparison from [`gradcheck`].
 #[derive(Debug, PartialEq)]
 pub enum GradCheckError {
-    /// A tensor operation failed or the output was not a scalar.
+    /// A tensor operation failed.
     Tensor(TensorError),
     /// The step must be finite and positive, and the tolerances finite and nonnegative.
     InvalidOptions,
     /// The perturbations did not give distinct finite `f32` input values.
     InvalidPerturbation { input: usize, index: usize },
+    /// The objective returned a tensor with nonzero rank.
+    NonScalarOutput { shape: Vec<usize> },
     /// An evaluation returned NaN or infinity.
     NonFiniteOutput,
     /// A gradient differed beyond tolerance at a logical row-major index.
@@ -50,6 +52,12 @@ impl fmt::Display for GradCheckError {
             Self::InvalidOptions => f.write_str("invalid gradient check step or tolerance"),
             Self::InvalidPerturbation { input, index } => {
                 write!(f, "cannot perturb input {input} at index {index}")
+            }
+            Self::NonScalarOutput { shape } => {
+                write!(
+                    f,
+                    "gradient check requires a scalar output, got shape {shape:?}"
+                )
             }
             Self::NonFiniteOutput => f.write_str("gradient check requires finite scalar outputs"),
             Self::Mismatch {
@@ -151,7 +159,12 @@ pub fn gradcheck(
 }
 
 fn scalar_value(tensor: &Tensor) -> Result<f64, GradCheckError> {
-    let value = tensor.get(&[])?;
+    if tensor.rank() != 0 {
+        return Err(GradCheckError::NonScalarOutput {
+            shape: tensor.shape.clone(),
+        });
+    }
+    let value = tensor.data[0];
     if value.is_finite() {
         Ok(f64::from(value))
     } else {
@@ -211,5 +224,43 @@ mod tests {
             ),
             Err(GradCheckError::NonFiniteOutput)
         );
+    }
+
+    #[test]
+    fn rejects_perturbations_that_round_back_to_the_original_value() {
+        let options = GradCheckOptions {
+            step: f32::EPSILON / 4.0,
+            ..GradCheckOptions::default()
+        };
+        assert_eq!(
+            gradcheck(&[Tensor::scalar(1.0)], |x| Ok(x[0].clone()), options),
+            Err(GradCheckError::InvalidPerturbation { input: 0, index: 0 })
+        );
+    }
+
+    #[test]
+    fn rejects_nonscalar_objectives() {
+        assert_eq!(
+            gradcheck(&[], |_| Tensor::ones(&[1]), GradCheckOptions::default()),
+            Err(GradCheckError::NonScalarOutput { shape: vec![1] })
+        );
+    }
+
+    #[test]
+    fn preserves_strided_layout_during_each_perturbation() {
+        let input = Tensor::from_vec(&[2, 3], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap();
+        let weights = Tensor::from_vec(&[3, 2], vec![0.2, 0.1, -0.2, -0.1, 0.4, 0.3]).unwrap();
+        gradcheck(
+            &[input],
+            |x| {
+                assert_eq!(x[0].strides(), &[1, 3]);
+                Ok(x[0].multiply(&weights)?.sum_tensor())
+            },
+            GradCheckOptions::default(),
+        )
+        .unwrap();
     }
 }
