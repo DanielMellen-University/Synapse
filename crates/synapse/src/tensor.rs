@@ -27,6 +27,8 @@ pub enum TensorError {
     ReshapeSize { from: Vec<usize>, to: Vec<usize> },
     /// A reshape view requires contiguous row-major storage.
     NonContiguous,
+    /// The axis is outside the tensor's rank.
+    InvalidAxis { axis: usize, rank: usize },
 }
 
 impl fmt::Display for TensorError {
@@ -46,6 +48,9 @@ impl fmt::Display for TensorError {
                 )
             }
             Self::NonContiguous => f.write_str("reshape requires a contiguous tensor"),
+            Self::InvalidAxis { axis, rank } => {
+                write!(f, "axis {axis} is out of bounds for rank {rank}")
+            }
         }
     }
 }
@@ -183,6 +188,26 @@ impl Tensor {
         })
     }
 
+    /// Creates a view with two axes swapped by exchanging their sizes and strides.
+    pub fn transpose(&self, first_axis: usize, second_axis: usize) -> Result<Self, TensorError> {
+        self.axis_size(first_axis)?;
+        self.axis_size(second_axis)?;
+        let mut view = self.clone();
+        view.shape.swap(first_axis, second_axis);
+        view.strides.swap(first_axis, second_axis);
+        Ok(view)
+    }
+
+    fn axis_size(&self, axis: usize) -> Result<usize, TensorError> {
+        self.shape
+            .get(axis)
+            .copied()
+            .ok_or(TensorError::InvalidAxis {
+                axis,
+                rank: self.rank(),
+            })
+    }
+
     fn values(&self) -> impl Iterator<Item = f32> + '_ {
         let contiguous = self.is_contiguous();
         (0..self.len()).map(move |linear| {
@@ -304,6 +329,44 @@ mod tests {
                 to: vec![2]
             }
         );
+    }
+
+    #[test]
+    fn transpose_swaps_sizes_and_strides_without_copying() {
+        let tensor = Tensor::from_vec(&[2, 3], vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0]).unwrap();
+        let view = tensor.transpose(0, 1).unwrap();
+        assert_eq!(view.shape(), &[3, 2]);
+        assert_eq!(view.strides(), &[1, 3]);
+        assert_eq!(view.get(&[1, 1]).unwrap(), 4.0);
+        assert_eq!(view.to_vec(), [0.0, 3.0, 1.0, 4.0, 2.0, 5.0]);
+        assert!(Arc::ptr_eq(&view.data, &tensor.data));
+        assert_eq!(view.as_slice(), None);
+        assert_eq!(view.reshape(&[6]).unwrap_err(), TensorError::NonContiguous);
+        assert_eq!(view.transpose(0, 1).unwrap().as_slice(), tensor.as_slice());
+    }
+
+    #[test]
+    fn transposes_arbitrary_axes_and_checks_bounds() {
+        let tensor = Tensor::from_vec(&[2, 3, 4], (0..24).map(|n| n as f32).collect()).unwrap();
+        let view = tensor.transpose(0, 2).unwrap();
+        assert_eq!(view.shape(), &[4, 3, 2]);
+        assert_eq!(view.get(&[3, 0, 1]).unwrap(), 15.0);
+        assert_eq!(view.transpose(1, 1).unwrap().strides(), view.strides());
+        assert_eq!(
+            tensor.transpose(0, 3).unwrap_err(),
+            TensorError::InvalidAxis { axis: 3, rank: 3 }
+        );
+    }
+
+    #[test]
+    fn transposing_empty_or_singleton_axes_can_preserve_contiguity() {
+        let tensor = Tensor::from_vec(&[1, 3], vec![1.0, 2.0, 3.0]).unwrap();
+        let view = tensor.transpose(0, 1).unwrap();
+        assert_eq!(view.as_slice().unwrap(), &[1.0, 2.0, 3.0]);
+        assert_eq!(view.reshape(&[3]).unwrap().to_vec(), [1.0, 2.0, 3.0]);
+        let empty = Tensor::zeros(&[0, 3]).unwrap().transpose(0, 1).unwrap();
+        assert_eq!(empty.shape(), &[3, 0]);
+        assert_eq!(empty.as_slice(), Some(&[][..]));
     }
 
     #[test]
