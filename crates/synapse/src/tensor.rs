@@ -18,6 +18,11 @@ pub enum TensorError {
     ShapeOverflow { shape: Vec<usize> },
     /// The input buffer length differs from the shape's element count.
     DataLength { expected: usize, actual: usize },
+    /// An index has the wrong rank or a component is out of bounds.
+    InvalidIndex {
+        index: Vec<usize>,
+        shape: Vec<usize>,
+    },
 }
 
 impl fmt::Display for TensorError {
@@ -26,6 +31,9 @@ impl fmt::Display for TensorError {
             Self::ShapeOverflow { shape } => write!(f, "tensor shape {shape:?} is too large"),
             Self::DataLength { expected, actual } => {
                 write!(f, "expected {expected} elements, got {actual}")
+            }
+            Self::InvalidIndex { index, shape } => {
+                write!(f, "index {index:?} is invalid for shape {shape:?}")
             }
         }
     }
@@ -99,6 +107,48 @@ impl Tensor {
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
+
+    /// Reads one element using one zero-based coordinate per axis.
+    pub fn get(&self, index: &[usize]) -> Result<f32, TensorError> {
+        let invalid_index = || TensorError::InvalidIndex {
+            index: index.to_vec(),
+            shape: self.shape.clone(),
+        };
+        if index.len() != self.rank() {
+            return Err(invalid_index());
+        }
+
+        let mut offset = 0;
+        for ((&coordinate, &size), &stride) in index.iter().zip(&self.shape).zip(&self.strides) {
+            if coordinate >= size {
+                return Err(invalid_index());
+            }
+            offset += coordinate * stride;
+        }
+        Ok(self.data[offset])
+    }
+
+    /// Copies the values in logical row-major order.
+    pub fn to_vec(&self) -> Vec<f32> {
+        self.values().collect()
+    }
+
+    fn values(&self) -> impl Iterator<Item = f32> + '_ {
+        (0..self.len()).map(|linear| self.data[strided_offset(&self.shape, &self.strides, linear)])
+    }
+}
+
+// The caller supplies an in-bounds row-major index, so all dimensions are nonzero.
+fn strided_offset(shape: &[usize], strides: &[usize], mut linear: usize) -> usize {
+    let mut offset = 0;
+    for (&size, &stride) in shape.iter().zip(strides).rev() {
+        if linear == 0 {
+            break;
+        }
+        offset += (linear % size) * stride;
+        linear /= size;
+    }
+    offset
 }
 
 fn dense_layout(shape: &[usize]) -> Result<(Vec<usize>, usize), TensorError> {
@@ -155,6 +205,32 @@ mod tests {
             Tensor::zeros(&[usize::MAX]),
             Err(TensorError::ShapeOverflow { .. })
         ));
+    }
+
+    #[test]
+    fn reads_dense_offsets_in_axis_order() {
+        let values: Vec<_> = (0..24).map(|value| value as f32).collect();
+        let tensor = Tensor::from_vec(&[2, 3, 4], values.clone()).unwrap();
+        assert_eq!(tensor.get(&[1, 2, 0]).unwrap(), 20.0);
+        assert_eq!(tensor.to_vec(), values);
+        assert_eq!(Tensor::scalar(7.0).get(&[]).unwrap(), 7.0);
+    }
+
+    #[test]
+    fn rejects_wrong_rank_and_out_of_bounds_indices() {
+        let tensor = Tensor::zeros(&[2, 3]).unwrap();
+        for index in [&[0][..], &[0, 1, 0], &[2, 0], &[0, 3]] {
+            assert_eq!(
+                tensor.get(index).unwrap_err(),
+                TensorError::InvalidIndex {
+                    index: index.to_vec(),
+                    shape: vec![2, 3]
+                }
+            );
+        }
+        let empty = Tensor::zeros(&[2, 0]).unwrap();
+        assert!(empty.get(&[0, 0]).is_err());
+        assert!(empty.to_vec().is_empty());
     }
 
     #[test]
