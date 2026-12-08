@@ -1,6 +1,9 @@
 use super::{Tensor, TensorError, dense_layout};
+use kernel::Kernel;
 use rayon::prelude::*;
 use std::borrow::Cow;
+
+mod kernel;
 
 const ROW_BLOCK: usize = 16;
 const DEPTH_BLOCK: usize = 64;
@@ -8,7 +11,12 @@ const COLUMN_BLOCK: usize = 64;
 
 impl Tensor {
     /// Multiplies two rank-two tensors in cache-sized blocks, parallel over output rows.
+    /// Selects a supported SIMD kernel at runtime and otherwise uses scalar arithmetic.
     pub fn matmul(&self, right: &Self) -> Result<Self, TensorError> {
+        self.matmul_with_kernel(right, Kernel::detect())
+    }
+
+    fn matmul_with_kernel(&self, right: &Self, kernel: Kernel) -> Result<Self, TensorError> {
         let [rows, depth, columns] = self.matmul_dimensions(right)?;
         let shape = [rows, columns];
         let (strides, len) = dense_layout(&shape)?;
@@ -20,7 +28,7 @@ impl Tensor {
             data.par_chunks_mut(block_rows * columns)
                 .zip(left.par_chunks(block_rows * depth))
                 .for_each(|(output, left)| {
-                    multiply_row_block(output, left, &right, depth, columns)
+                    multiply_row_block(output, left, &right, depth, columns, kernel)
                 });
         }
         Ok(Self::from_dense_parts(&shape, strides, data))
@@ -75,6 +83,7 @@ fn multiply_row_block(
     right: &[f32],
     depth: usize,
     columns: usize,
+    kernel: Kernel,
 ) {
     for column_start in (0..columns).step_by(COLUMN_BLOCK) {
         let column_end = (column_start + COLUMN_BLOCK).min(columns);
@@ -86,21 +95,13 @@ fn multiply_row_block(
                 .chunks_exact_mut(columns)
                 .zip(left.chunks_exact(depth))
             {
-                accumulate_scalar(
+                kernel.accumulate(
                     &mut output_row[column_start..column_end],
                     &left_row[depth_start..depth_end],
                     right_tile,
                     columns,
                 );
             }
-        }
-    }
-}
-
-fn accumulate_scalar(output: &mut [f32], left: &[f32], right: &[f32], right_stride: usize) {
-    for (&value, right_row) in left.iter().zip(right.chunks(right_stride)) {
-        for (sum, &right_value) in output.iter_mut().zip(right_row) {
-            *sum += value * right_value;
         }
     }
 }
@@ -122,6 +123,13 @@ mod tests {
     fn assert_matches_reference(left: &Tensor, right: &Tensor) {
         let expected = left.matmul_reference(right).unwrap();
         let actual = left.matmul(right).unwrap();
+        assert_eq!(actual.shape(), expected.shape());
+        assert_close(actual.as_slice().unwrap(), expected.as_slice().unwrap());
+    }
+
+    fn assert_kernel_matches_reference(left: &Tensor, right: &Tensor, kernel: Kernel) {
+        let expected = left.matmul_reference(right).unwrap();
+        let actual = left.matmul_with_kernel(right, kernel).unwrap();
         assert_eq!(actual.shape(), expected.shape());
         assert_close(actual.as_slice().unwrap(), expected.as_slice().unwrap());
     }
@@ -149,6 +157,25 @@ mod tests {
         let left = patterned_matrix(11, 7, 4).transpose(0, 1).unwrap();
         let right = patterned_matrix(13, 11, 5).transpose(0, 1).unwrap();
         assert_matches_reference(&left, &right);
+    }
+
+    #[test]
+    fn blocked_scalar_kernel_matches_the_reference() {
+        let left = patterned_matrix(ROW_BLOCK + 1, DEPTH_BLOCK + 3, 8);
+        let right = patterned_matrix(DEPTH_BLOCK + 3, COLUMN_BLOCK + 13, 9);
+        assert_kernel_matches_reference(&left, &right, Kernel::scalar());
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn avx2_matches_the_reference_with_vector_and_scalar_tails() {
+        if let Some(kernel) = Kernel::avx2() {
+            let left = patterned_matrix(ROW_BLOCK + 1, DEPTH_BLOCK + 3, 10);
+            for columns in [7, 8, 9, COLUMN_BLOCK + 13] {
+                let right = patterned_matrix(DEPTH_BLOCK + 3, columns, 11);
+                assert_kernel_matches_reference(&left, &right, kernel);
+            }
+        }
     }
 
     #[test]
