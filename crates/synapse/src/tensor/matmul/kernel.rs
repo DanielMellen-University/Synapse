@@ -9,12 +9,14 @@ enum Kind {
     Scalar,
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     Avx2,
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    Avx512,
 }
 
 impl Kernel {
     pub(super) fn detect() -> Self {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        if let Some(kernel) = Self::avx2() {
+        if let Some(kernel) = Self::avx512().or_else(Self::avx2) {
             return kernel;
         }
         Self::scalar()
@@ -27,6 +29,11 @@ impl Kernel {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub(super) fn avx2() -> Option<Self> {
         std::arch::is_x86_feature_detected!("avx2").then_some(Self(Kind::Avx2))
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    pub(super) fn avx512() -> Option<Self> {
+        std::arch::is_x86_feature_detected!("avx512f").then_some(Self(Kind::Avx512))
     }
 
     // Accumulates one output row tile. Each right-hand row begins at the output
@@ -43,6 +50,9 @@ impl Kernel {
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             // SAFETY: The AVX2 variant is constructed only after runtime detection.
             Kind::Avx2 => unsafe { x86::accumulate_avx2(output, left, right, right_stride) },
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            // SAFETY: The AVX-512 variant is constructed only after runtime detection.
+            Kind::Avx512 => unsafe { x86::accumulate_avx512(output, left, right, right_stride) },
         }
     }
 }

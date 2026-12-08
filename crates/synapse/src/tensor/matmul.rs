@@ -179,6 +179,18 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    fn avx512_matches_the_reference_with_vector_and_scalar_tails() {
+        if let Some(kernel) = Kernel::avx512() {
+            let left = patterned_matrix(ROW_BLOCK + 1, DEPTH_BLOCK + 3, 12);
+            for columns in [15, 16, 17, COLUMN_BLOCK + 17] {
+                let right = patterned_matrix(DEPTH_BLOCK + 3, columns, 13);
+                assert_kernel_matches_reference(&left, &right, kernel);
+            }
+        }
+    }
+
+    #[test]
     fn parallel_matmul_matches_with_one_or_four_workers() {
         let left = patterned_matrix(4 * ROW_BLOCK + 3, DEPTH_BLOCK + 9, 6);
         let right = patterned_matrix(DEPTH_BLOCK + 9, 2 * COLUMN_BLOCK + 3, 7);
