@@ -1,10 +1,15 @@
 use std::{error::Error, fmt, mem::size_of, sync::Arc};
 
+mod autograd;
 mod elementwise;
+mod gradcheck;
 mod matmul;
 mod reduction;
 
-/// An immutable `f32` tensor with shared storage and a strided layout.
+pub use autograd::no_grad;
+pub use gradcheck::{GradCheckError, GradCheckOptions, gradcheck};
+
+/// An `f32` tensor with immutable shared values and a strided layout.
 ///
 /// Dimensions follow row-major order in newly created tensors. A rank-zero
 /// tensor is a scalar. A tensor with any zero-length dimension is empty.
@@ -13,9 +18,10 @@ pub struct Tensor {
     data: Arc<Vec<f32>>,
     shape: Vec<usize>,
     strides: Vec<usize>,
+    node: Option<Arc<autograd::Node>>,
 }
 
-/// A shape, layout, or index error from a tensor operation.
+/// An error from a tensor operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TensorError {
     /// The shape exceeds the capacity of a single `f32` allocation.
@@ -39,6 +45,15 @@ pub enum TensorError {
     MatmulShape { left: Vec<usize>, right: Vec<usize> },
     /// Mean and maximum require at least one element on the reduced dimension.
     EmptyReduction,
+    /// Backward requires a tensor that tracks gradients.
+    GradNotTracked,
+    /// Backward without an explicit gradient requires a rank-zero output.
+    NonScalarBackward { shape: Vec<usize> },
+    /// A supplied gradient must have the same shape as the output.
+    GradientShape {
+        output: Vec<usize>,
+        gradient: Vec<usize>,
+    },
 }
 
 impl fmt::Display for TensorError {
@@ -71,6 +86,16 @@ impl fmt::Display for TensorError {
                 )
             }
             Self::EmptyReduction => f.write_str("reduction requires at least one element"),
+            Self::GradNotTracked => f.write_str("tensor does not track gradients"),
+            Self::NonScalarBackward { shape } => {
+                write!(f, "backward requires a scalar output, got shape {shape:?}")
+            }
+            Self::GradientShape { output, gradient } => {
+                write!(
+                    f,
+                    "gradient shape {gradient:?} does not match output {output:?}"
+                )
+            }
         }
     }
 }
@@ -116,6 +141,7 @@ impl Tensor {
             data: Arc::new(data),
             shape: shape.to_vec(),
             strides,
+            node: None,
         }
     }
 
@@ -205,17 +231,30 @@ impl Tensor {
             data: Arc::clone(&self.data),
             shape: shape.to_vec(),
             strides,
-        })
+            node: None,
+        }
+        .record([self], |_| {
+            let shape = self.shape.clone();
+            move |_, gradient| {
+                if gradient.is_contiguous() {
+                    gradient.reshape(&shape)
+                } else {
+                    Self::from_vec(&shape, gradient.to_vec())
+                }
+            }
+        }))
     }
 
     /// Creates a view with two axes swapped by exchanging their sizes and strides.
     pub fn transpose(&self, first_axis: usize, second_axis: usize) -> Result<Self, TensorError> {
         self.axis_size(first_axis)?;
         self.axis_size(second_axis)?;
-        let mut view = self.clone();
+        let mut view = self.detach();
         view.shape.swap(first_axis, second_axis);
         view.strides.swap(first_axis, second_axis);
-        Ok(view)
+        Ok(view.record([self], |_| {
+            move |_, gradient| gradient.transpose(first_axis, second_axis)
+        }))
     }
 
     fn axis_size(&self, axis: usize) -> Result<usize, TensorError> {
@@ -349,6 +388,32 @@ mod tests {
                 to: vec![2]
             }
         );
+    }
+
+    #[test]
+    fn reshape_backward_reads_a_strided_seed_in_logical_order() {
+        let input = Tensor::zeros(&[6]).unwrap().with_grad();
+        let output = input.reshape(&[3, 2]).unwrap();
+        let seed = Tensor::from_vec(&[2, 3], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap();
+        output.backward_with(&seed).unwrap();
+        assert_eq!(input.grad().unwrap().shape(), &[6]);
+        assert_eq!(
+            input.grad().unwrap().to_vec(),
+            [1.0, 4.0, 2.0, 5.0, 3.0, 6.0]
+        );
+    }
+
+    #[test]
+    fn checks_composed_scalar_views_with_finite_differences() {
+        gradcheck(
+            &[Tensor::scalar(1.5)],
+            |x| x[0].reshape(&[1, 1, 1])?.transpose(0, 2)?.reshape(&[]),
+            GradCheckOptions::default(),
+        )
+        .unwrap();
     }
 
     #[test]
