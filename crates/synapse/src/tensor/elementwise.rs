@@ -51,7 +51,15 @@ impl Tensor {
 
     /// Multiplies elementwise with trailing-dimension broadcasting.
     pub fn multiply(&self, right: &Self) -> Result<Self, TensorError> {
-        self.binary(right, |left, right| left * right)
+        let output = self.binary(right, |left, right| left * right)?;
+        Ok(output.record([self, right], |_| {
+            let operands = [self.detach(), right.detach()];
+            move |index, gradient| {
+                gradient
+                    .multiply(&operands[1 - index])?
+                    .sum_to_shape(operands[index].shape())
+            }
+        }))
     }
 
     /// Divides elementwise with trailing-dimension broadcasting and IEEE 754 arithmetic.
@@ -175,6 +183,22 @@ mod tests {
     #[test]
     fn checks_broadcast_subtraction_with_finite_differences() {
         check_broadcast_derivatives(Tensor::subtract);
+    }
+
+    #[test]
+    fn checks_broadcast_multiplication_with_finite_differences() {
+        check_broadcast_derivatives(Tensor::multiply);
+    }
+
+    #[test]
+    fn checks_squaring_a_shared_input_with_finite_differences() {
+        let input = Tensor::from_vec(&[3], vec![-0.8, 0.1, 1.3]).unwrap();
+        gradcheck(
+            &[input],
+            |x| Ok(x[0].multiply(&x[0])?.sum_tensor()),
+            GradCheckOptions::default(),
+        )
+        .unwrap();
     }
 
     #[test]
