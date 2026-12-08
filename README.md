@@ -35,9 +35,30 @@ fn main() -> Result<(), TensorError> {
 }
 ```
 
+## Autograd
+
+Use `with_grad()` to track a tensor. Operations record a graph when an input tracks gradients. Call `backward()` on a scalar tensor or pass a same-shaped seed to `backward_with()`. Gradients accumulate on tracked inputs and intermediate tensors across passes. Use `grad()` to read them and `zero_grad()` to clear them before the next pass. Wrap evaluation-only operations in `no_grad(|| ...)` to suspend recording on the current thread.
+
+Use `sum_tensor()`, `mean_tensor()`, and `max_tensor()` for full reductions that participate in autograd. Axis reductions already return tensors. Maximum gradients split evenly among ties.
+
+```rust
+use synapse::{Tensor, TensorError};
+
+fn main() -> Result<(), TensorError> {
+    let x = Tensor::from_vec(&[2, 2], vec![1., 2., 3., 4.])?.with_grad();
+    let bias = Tensor::from_vec(&[2], vec![1., -1.])?.with_grad();
+    let shifted = x.add(&bias)?;
+    shifted.multiply(&shifted)?.sum_tensor().backward()?;
+
+    assert_eq!(x.grad().unwrap().to_vec(), [4., 2., 8., 6.]);
+    assert_eq!(bias.grad().unwrap().to_vec(), [12., 8.]);
+    Ok(())
+}
+```
+
 ## Testing
 
-CI checks formatting, runs Clippy with warnings denied, and runs the tests on stable Rust. Matmul tests compare the blocked scalar and available SIMD paths with the reference on dense and transposed inputs, partial tiles, and empty dimensions.
+CI checks formatting, runs Clippy with warnings denied, and runs the tests on stable Rust. Matmul tests compare the blocked scalar and available SIMD paths with the reference on dense and transposed inputs, partial tiles, and empty dimensions. The `gradcheck` utility compares autograd with central finite differences for each operation and for composed expressions using broadcasting and shared inputs.
 
 ```sh
 cargo +stable fmt --all -- --check
@@ -47,7 +68,7 @@ cargo +stable clippy --workspace --all-targets --locked -j 4 -- -D warnings
 ## Project layout
 
 ```text
-crates/synapse/     Rust library and unit tests
+crates/synapse/     Rust library and tests
 .github/workflows/  CI
 ROADMAP.md          milestones and completion checks
 ```

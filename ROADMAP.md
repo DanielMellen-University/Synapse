@@ -2,11 +2,11 @@
 
 Synapse will train a small GPT on a CPU and hand the resulting weights to Neuron for inference. The framework uses Rust, with Rayon for CPU parallelism and no machine learning libraries. Optimized kernels select AVX-512 or AVX2 at runtime on supported x86 CPUs and use scalar code on other CPUs.
 
-## M1. Tensor core
+## M1. Tensor core (done)
 
 Done when the stable Rust workspace passes CI and tests cover `f32` storage, indexing, views, broadcasting, reductions, and agreement between blocked parallel matmul and its scalar reference.
 
-## M2. Reverse-mode autograd
+## M2. Reverse-mode autograd (done)
 
 Done when backward passes through composed tensor operations, including broadcasting and shared inputs, agree with finite-difference gradients.
 
