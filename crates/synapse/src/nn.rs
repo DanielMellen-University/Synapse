@@ -2,10 +2,12 @@
 
 use crate::{Tensor, TensorError};
 
+mod embedding;
 mod init;
 mod linear;
 mod parameter;
 
+pub use embedding::Embedding;
 pub use linear::Linear;
 pub use parameter::Parameter;
 
