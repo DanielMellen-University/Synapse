@@ -5,16 +5,23 @@ impl Tensor {
     /// Negates each element.
     pub fn negate(&self) -> Self {
         self.unary(|value| -value)
+            .record([self], |_| move |_, gradient| Ok(gradient.negate()))
     }
 
     /// Computes the natural exponential of each element.
     pub fn exp(&self) -> Self {
-        self.unary(f32::exp)
+        self.unary(f32::exp).record([self], |output| {
+            let output = output.detach();
+            move |_, gradient| gradient.multiply(&output)
+        })
     }
 
     /// Computes the natural logarithm of each element with IEEE 754 semantics.
     pub fn ln(&self) -> Self {
-        self.unary(f32::ln)
+        self.unary(f32::ln).record([self], |_| {
+            let input = self.detach();
+            move |_, gradient| gradient.divide(&input)
+        })
     }
 
     /// Adds elementwise, broadcasting matching or size-one trailing dimensions.
@@ -103,6 +110,39 @@ impl Tensor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{GradCheckOptions, gradcheck};
+
+    #[test]
+    fn checks_each_unary_derivative_with_finite_differences() {
+        for op in [Tensor::negate, Tensor::exp, Tensor::ln] {
+            gradcheck(
+                &[Tensor::scalar(0.7)],
+                |x| Ok(op(&x[0])),
+                GradCheckOptions::default(),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn unary_chain_propagates_a_weighted_seed_through_a_strided_input() {
+        let input = Tensor::from_vec(&[2, 2], vec![0.5, 1.0, 1.5, 2.0])
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap()
+            .with_grad();
+        let seed = Tensor::from_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        input.ln().exp().negate().backward_with(&seed).unwrap();
+        for (actual, expected) in input
+            .grad()
+            .unwrap()
+            .to_vec()
+            .into_iter()
+            .zip(seed.to_vec())
+        {
+            assert!((actual + expected).abs() <= 4.0 * f32::EPSILON);
+        }
+    }
 
     #[test]
     fn maps_unary_arithmetic_in_logical_order() {
