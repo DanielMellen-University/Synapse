@@ -40,6 +40,12 @@ impl Tensor {
             .ok_or(TensorError::EmptyReduction)
     }
 
+    /// Returns the maximum as a rank-zero tensor, preserving gradient tracking.
+    /// Backward splits ties evenly and returns NaN gradients if the maximum is NaN.
+    pub fn max_tensor(&self) -> Result<Self, TensorError> {
+        Ok(self.record_max(Self::scalar(self.max()?), None))
+    }
+
     /// Sums along an axis and removes it from the result's shape.
     /// A zero-length axis produces zeros.
     pub fn sum_axis(&self, axis: usize) -> Result<Self, TensorError> {
@@ -56,8 +62,10 @@ impl Tensor {
 
     /// Takes the maximum along an axis and removes it from the result's shape.
     /// Propagates NaN within each reduction and returns an error for a zero-length axis.
+    /// Backward splits ties evenly and returns NaN gradients in each NaN slice.
     pub fn max_axis(&self, axis: usize) -> Result<Self, TensorError> {
-        self.reduce_axis(axis, Reduction::Max)
+        let output = self.reduce_axis(axis, Reduction::Max)?;
+        Ok(self.record_max(output, Some(axis)))
     }
 
     fn record_linear_reduction(&self, output: Self, axis: Option<usize>, scale: f32) -> Self {
@@ -77,6 +85,14 @@ impl Tensor {
                     .collect();
                 Ok(Self::from_dense_parts(&shape, strides, data))
             }
+        })
+    }
+
+    fn record_max(&self, output: Self, axis: Option<usize>) -> Self {
+        output.record([self], |maximum| {
+            let input = self.detach();
+            let maximum = maximum.detach();
+            move |_, gradient| max_gradient(&input, &maximum, gradient, axis)
         })
     }
 
@@ -105,6 +121,54 @@ impl Tensor {
             .collect();
         Ok(Self::from_dense_parts(&shape, strides, data))
     }
+}
+
+fn max_gradient(
+    input: &Tensor,
+    maximum: &Tensor,
+    gradient: &Tensor,
+    axis: Option<usize>,
+) -> Result<Tensor, TensorError> {
+    let mut maximum_strides = maximum.strides.clone();
+    if let Some(axis) = axis {
+        maximum_strides.insert(axis, 0);
+    }
+    let output_index =
+        |index| axis.map_or(0, |_| strided_offset(&input.shape, &maximum_strides, index));
+
+    let mut counts = vec![0; maximum.len()];
+    for (index, value) in input.values().enumerate() {
+        let reduced = output_index(index);
+        if value == maximum.data[reduced] {
+            counts[reduced] += 1;
+        }
+    }
+
+    let shares: Vec<_> = gradient
+        .values()
+        .zip(counts)
+        .map(|(gradient, count)| {
+            if count == 0 {
+                f32::NAN
+            } else {
+                gradient / count as f32
+            }
+        })
+        .collect();
+    let data = input
+        .values()
+        .enumerate()
+        .map(|(index, value)| {
+            let reduced = output_index(index);
+            let winner = maximum.data[reduced];
+            if winner.is_nan() || value == winner {
+                shares[reduced]
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    Tensor::from_vec(&input.shape, data)
 }
 
 fn sum_values(values: impl Iterator<Item = f32>) -> f32 {
@@ -179,6 +243,55 @@ mod tests {
             input.grad().unwrap().to_vec(),
             [1.0, 3.0, 1.0, 3.0, 1.0, 3.0, 2.0, 4.0, 2.0, 4.0, 2.0, 4.0]
         );
+    }
+
+    #[test]
+    fn checks_max_reductions_at_unique_maxima_with_finite_differences() {
+        let input = [
+            Tensor::from_vec(&[2, 3, 2], (0..12).rev().map(|n| n as f32 / 8.0).collect())
+                .unwrap()
+                .transpose(0, 2)
+                .unwrap(),
+        ];
+        gradcheck(&input, |x| x[0].max_tensor(), GradCheckOptions::default()).unwrap();
+        for axis in 0..3 {
+            gradcheck(
+                &input,
+                |x| Ok(x[0].max_axis(axis)?.exp().sum_tensor()),
+                GradCheckOptions::default(),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn max_backward_splits_ties_in_each_reduced_slice() {
+        let input = Tensor::from_vec(&[2, 3], vec![4.0, 1.0, 4.0, 2.0, 3.0, 3.0])
+            .unwrap()
+            .with_grad();
+        let seed = Tensor::from_vec(&[2], vec![2.0, 6.0]).unwrap();
+        input.max_axis(1).unwrap().backward_with(&seed).unwrap();
+        assert_eq!(
+            input.grad().unwrap().to_vec(),
+            [1.0, 0.0, 1.0, 0.0, 3.0, 3.0]
+        );
+        input.zero_grad();
+        input.max_tensor().unwrap().backward().unwrap();
+        assert_eq!(
+            input.grad().unwrap().to_vec(),
+            [0.5, 0.0, 0.5, 0.0, 0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn max_backward_propagates_nan_within_the_affected_slice() {
+        let input = Tensor::from_vec(&[2, 2], vec![f32::NAN, 1.0, 3.0, 2.0])
+            .unwrap()
+            .with_grad();
+        input.max_axis(1).unwrap().sum_tensor().backward().unwrap();
+        let gradient = input.grad().unwrap().to_vec();
+        assert!(gradient[..2].iter().all(|value| value.is_nan()));
+        assert_eq!(gradient[2..], [1.0, 0.0]);
     }
 
     #[test]
