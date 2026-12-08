@@ -72,6 +72,7 @@ impl Module for LayerNorm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{GradCheckOptions, gradcheck};
 
     #[test]
     fn normalizes_each_feature_row_with_population_variance_and_affine_parameters() {
@@ -91,5 +92,81 @@ mod tests {
         let layer = LayerNorm::new(3, 1e-5).unwrap();
         assert_eq!(layer.gain.tensor().to_vec(), [1.0; 3]);
         assert_eq!(layer.bias.tensor().to_vec(), [0.0; 3]);
+    }
+
+    #[test]
+    fn checks_input_gain_and_bias_gradients_on_strided_input() {
+        let input = Tensor::from_vec(&[3, 2], vec![0.9, -0.8, -0.2, 0.3, 0.1, 0.6])
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap();
+        let gain = Tensor::from_vec(&[3], vec![0.8, 1.1, -0.7]).unwrap();
+        let bias = Tensor::from_vec(&[3], vec![0.1, -0.05, 0.3]).unwrap();
+        let seed = Tensor::from_vec(&[2, 3], vec![0.2, -0.5, 0.9, 0.8, -0.6, 0.7]).unwrap();
+        gradcheck(
+            &[input, gain, bias],
+            |x| {
+                let layer = LayerNorm::from_tensors(x[1].clone(), x[2].clone(), 0.07)?;
+                Ok(layer.forward(&x[0])?.multiply(&seed)?.sum_tensor())
+            },
+            GradCheckOptions::default(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn normalizes_singleton_features_and_empty_batches() {
+        let layer = LayerNorm::new(1, 1e-5).unwrap();
+        let input = Tensor::from_vec(&[2, 1], vec![2.0, -1.0])
+            .unwrap()
+            .with_grad();
+        let output = layer.forward(&input).unwrap();
+        assert_eq!(output.shape(), &[2, 1]);
+        assert_eq!(output.to_vec(), [0.0, 0.0]);
+        output.sum_tensor().backward().unwrap();
+        assert_eq!(input.grad().unwrap().to_vec(), [0.0, 0.0]);
+        assert_eq!(layer.gain.grad().unwrap().to_vec(), [0.0]);
+        assert_eq!(layer.bias.grad().unwrap().to_vec(), [2.0]);
+
+        layer.zero_grad();
+        let input = Tensor::zeros(&[2, 0, 1]).unwrap().with_grad();
+        let output = layer.forward(&input).unwrap();
+        assert_eq!(output.shape(), input.shape());
+        output.sum_tensor().backward().unwrap();
+        assert_eq!(input.grad().unwrap().shape(), input.shape());
+        assert_eq!(layer.gain.grad().unwrap().to_vec(), [0.0]);
+        assert_eq!(layer.bias.grad().unwrap().to_vec(), [0.0]);
+    }
+
+    #[test]
+    fn rejects_invalid_epsilon_and_shapes() {
+        for eps in [0.0, -0.1, f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                LayerNorm::new(2, eps).unwrap_err(),
+                TensorError::InvalidEpsilon
+            );
+        }
+        assert!(matches!(
+            LayerNorm::new(0, 1e-5),
+            Err(TensorError::ParameterDimensions { .. })
+        ));
+        assert!(matches!(
+            LayerNorm::from_tensors(
+                Tensor::ones(&[2]).unwrap(),
+                Tensor::zeros(&[1, 2]).unwrap(),
+                1e-5
+            ),
+            Err(TensorError::ShapeMismatch { .. })
+        ));
+        let layer = LayerNorm::new(2, 1e-5).unwrap();
+        for shape in [&[][..], &[0], &[2, 3]] {
+            assert_eq!(
+                layer.forward(&Tensor::zeros(shape).unwrap()).unwrap_err(),
+                TensorError::FeatureShape {
+                    features: 2,
+                    shape: shape.to_vec(),
+                }
+            );
+        }
     }
 }
