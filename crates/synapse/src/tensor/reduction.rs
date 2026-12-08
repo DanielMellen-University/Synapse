@@ -12,6 +12,11 @@ impl Tensor {
         sum_values(self.values())
     }
 
+    /// Sums all elements into a rank-zero tensor, preserving gradient tracking.
+    pub fn sum_tensor(&self) -> Self {
+        self.record_sum(Self::scalar(self.sum()), None)
+    }
+
     /// Returns the arithmetic mean, or an error if the tensor is empty.
     pub fn mean(&self) -> Result<f32, TensorError> {
         if self.is_empty() {
@@ -31,7 +36,8 @@ impl Tensor {
     /// Sums along an axis and removes it from the result's shape.
     /// A zero-length axis produces zeros.
     pub fn sum_axis(&self, axis: usize) -> Result<Self, TensorError> {
-        self.reduce_axis(axis, Reduction::Sum)
+        let output = self.reduce_axis(axis, Reduction::Sum)?;
+        Ok(self.record_sum(output, Some(axis)))
     }
 
     /// Averages along an axis and removes it from the result's shape.
@@ -44,6 +50,24 @@ impl Tensor {
     /// Propagates NaN within each reduction and returns an error for a zero-length axis.
     pub fn max_axis(&self, axis: usize) -> Result<Self, TensorError> {
         self.reduce_axis(axis, Reduction::Max)
+    }
+
+    fn record_sum(&self, output: Self, axis: Option<usize>) -> Self {
+        output.record([self], |_| {
+            let shape = self.shape.clone();
+            move |_, gradient| {
+                let Some(axis) = axis else {
+                    return Self::full(&shape, gradient.data[0]);
+                };
+                let mut source_strides = gradient.strides.clone();
+                source_strides.insert(axis, 0);
+                let (strides, len) = dense_layout(&shape)?;
+                let data = (0..len)
+                    .map(|index| gradient.data[strided_offset(&shape, &source_strides, index)])
+                    .collect();
+                Ok(Self::from_dense_parts(&shape, strides, data))
+            }
+        })
     }
 
     fn reduce_axis(&self, axis: usize, reduction: Reduction) -> Result<Self, TensorError> {
@@ -88,6 +112,41 @@ fn max_propagating_nan(left: f32, right: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{GradCheckOptions, gradcheck};
+
+    #[test]
+    fn checks_sum_reductions_with_finite_differences() {
+        let input = [
+            Tensor::from_vec(&[2, 3, 2], (0..12).map(|n| n as f32 / 32.0).collect())
+                .unwrap()
+                .transpose(0, 1)
+                .unwrap(),
+        ];
+        gradcheck(
+            &input,
+            |x| Ok(x[0].sum_tensor()),
+            GradCheckOptions::default(),
+        )
+        .unwrap();
+        for axis in 0..3 {
+            gradcheck(
+                &input,
+                |x| Ok(x[0].sum_axis(axis)?.exp().sum_tensor()),
+                GradCheckOptions::default(),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn sum_backward_preserves_empty_input_shapes() {
+        let empty = Tensor::zeros(&[2, 0, 3]).unwrap().with_grad();
+        empty.sum_axis(1).unwrap().sum_tensor().backward().unwrap();
+        assert_eq!(empty.grad().unwrap().shape(), &[2, 0, 3]);
+        empty.zero_grad();
+        empty.sum_tensor().backward().unwrap();
+        assert_eq!(empty.grad().unwrap().shape(), &[2, 0, 3]);
+    }
 
     #[test]
     fn reduces_dense_and_transposed_tensors() {
