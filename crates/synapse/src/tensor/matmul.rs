@@ -24,12 +24,15 @@ impl Tensor {
         if len != 0 && depth != 0 {
             let left = row_major_data(self);
             let right = row_major_data(right);
-            let block_rows = rows.min(ROW_BLOCK);
-            data.par_chunks_mut(block_rows * columns)
-                .zip(left.par_chunks(block_rows * depth))
-                .for_each(|(output, left)| {
-                    multiply_row_block(output, left, &right, depth, columns, kernel)
-                });
+            if rows <= ROW_BLOCK {
+                multiply_row_block(&mut data, &left, &right, depth, columns, kernel);
+            } else {
+                data.par_chunks_mut(ROW_BLOCK * columns)
+                    .zip(left.par_chunks(ROW_BLOCK * depth))
+                    .for_each(|(output, left)| {
+                        multiply_row_block(output, left, &right, depth, columns, kernel)
+                    });
+            }
         }
         Ok(Self::from_dense_parts(&shape, strides, data))
     }
