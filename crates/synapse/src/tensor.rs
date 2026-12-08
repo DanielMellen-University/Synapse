@@ -232,7 +232,17 @@ impl Tensor {
             shape: shape.to_vec(),
             strides,
             node: None,
-        })
+        }
+        .record([self], |_| {
+            let shape = self.shape.clone();
+            move |_, gradient| {
+                if gradient.is_contiguous() {
+                    gradient.reshape(&shape)
+                } else {
+                    Self::from_vec(&shape, gradient.to_vec())
+                }
+            }
+        }))
     }
 
     /// Creates a view with two axes swapped by exchanging their sizes and strides.
@@ -378,6 +388,32 @@ mod tests {
                 to: vec![2]
             }
         );
+    }
+
+    #[test]
+    fn reshape_backward_reads_a_strided_seed_in_logical_order() {
+        let input = Tensor::zeros(&[6]).unwrap().with_grad();
+        let output = input.reshape(&[3, 2]).unwrap();
+        let seed = Tensor::from_vec(&[2, 3], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap();
+        output.backward_with(&seed).unwrap();
+        assert_eq!(input.grad().unwrap().shape(), &[6]);
+        assert_eq!(
+            input.grad().unwrap().to_vec(),
+            [1.0, 4.0, 2.0, 5.0, 3.0, 6.0]
+        );
+    }
+
+    #[test]
+    fn checks_composed_scalar_views_with_finite_differences() {
+        gradcheck(
+            &[Tensor::scalar(1.5)],
+            |x| x[0].reshape(&[1, 1, 1])?.transpose(0, 2)?.reshape(&[]),
+            GradCheckOptions::default(),
+        )
+        .unwrap();
     }
 
     #[test]
