@@ -1,5 +1,7 @@
 use std::{error::Error, fmt, mem::size_of, sync::Arc};
 
+mod elementwise;
+
 /// An immutable `f32` tensor with shared storage and a strided layout.
 ///
 /// Dimensions follow row-major order in newly created tensors. A rank-zero
@@ -29,6 +31,8 @@ pub enum TensorError {
     NonContiguous,
     /// The axis is outside the tensor's rank.
     InvalidAxis { axis: usize, rank: usize },
+    /// An elementwise operation received incompatible shapes.
+    BroadcastShape { left: Vec<usize>, right: Vec<usize> },
 }
 
 impl fmt::Display for TensorError {
@@ -50,6 +54,9 @@ impl fmt::Display for TensorError {
             Self::NonContiguous => f.write_str("reshape requires a contiguous tensor"),
             Self::InvalidAxis { axis, rank } => {
                 write!(f, "axis {axis} is out of bounds for rank {rank}")
+            }
+            Self::BroadcastShape { left, right } => {
+                write!(f, "cannot broadcast shapes {left:?} and {right:?}")
             }
         }
     }
