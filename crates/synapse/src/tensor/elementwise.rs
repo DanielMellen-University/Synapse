@@ -64,7 +64,23 @@ impl Tensor {
 
     /// Divides elementwise with trailing-dimension broadcasting and IEEE 754 arithmetic.
     pub fn divide(&self, right: &Self) -> Result<Self, TensorError> {
-        self.binary(right, |left, right| left / right)
+        let output = self.binary(right, |left, right| left / right)?;
+        Ok(output.record([self, right], |quotient| {
+            let left_shape = self.shape.clone();
+            let right = right.detach();
+            let quotient = quotient.detach();
+            move |index, gradient| {
+                if index == 0 {
+                    gradient.divide(&right)?.sum_to_shape(&left_shape)
+                } else {
+                    gradient
+                        .multiply(&quotient)?
+                        .divide(&right)?
+                        .negate()
+                        .sum_to_shape(right.shape())
+                }
+            }
+        }))
     }
 
     fn unary(&self, op: impl Fn(f32) -> f32) -> Self {
@@ -199,6 +215,20 @@ mod tests {
             GradCheckOptions::default(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn checks_broadcast_division_with_finite_differences() {
+        check_broadcast_derivatives(Tensor::divide);
+    }
+
+    #[test]
+    fn division_backward_reuses_the_quotient_at_large_magnitudes() {
+        let numerator = Tensor::scalar(1e20).with_grad();
+        let denominator = Tensor::scalar(1e20).with_grad();
+        numerator.divide(&denominator).unwrap().backward().unwrap();
+        assert_eq!(numerator.grad().unwrap().to_vec(), [1e-20]);
+        assert_eq!(denominator.grad().unwrap().to_vec(), [-1e-20]);
     }
 
     #[test]
