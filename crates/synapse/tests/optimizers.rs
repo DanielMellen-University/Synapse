@@ -19,6 +19,7 @@ fn sgd_updates_module_parameters_by_their_accumulated_gradient() {
 
     let mut sgd = Sgd::new(SgdConfig {
         learning_rate: 0.25,
+        ..SgdConfig::default()
     })
     .unwrap();
     let optimizer: &mut dyn Optimizer = &mut sgd;
@@ -34,4 +35,43 @@ fn sgd_updates_module_parameters_by_their_accumulated_gradient() {
 
     optimizer.step(model.named_parameters_mut()).unwrap();
     assert_eq!(model.parameters()[0].tensor().to_vec(), [1.25, 0.0]);
+    assert!(sgd.state().is_empty());
+}
+
+#[test]
+fn sgd_carries_velocity_over_steps_in_parameter_name_order() {
+    let weight = Tensor::from_vec(&[1, 2], vec![2.0, -1.0]).unwrap();
+    let bias = Tensor::from_vec(&[1], vec![0.5]).unwrap();
+    let mut model = Linear::from_tensors(weight, Some(bias)).unwrap();
+    let mut optimizer = Sgd::new(SgdConfig {
+        learning_rate: 0.25,
+        momentum: 0.5,
+    })
+    .unwrap();
+
+    for (input, weight, bias, velocity) in [
+        ([2.0, -4.0], [1.5, 0.0], 0.25, [2.0, -4.0]),
+        ([-2.0, 2.0], [1.75, 0.0], -0.125, [-1.0, 0.0]),
+    ] {
+        let input = Tensor::from_vec(&[2], input.to_vec()).unwrap();
+        model
+            .forward(&input)
+            .unwrap()
+            .sum_tensor()
+            .backward()
+            .unwrap();
+        optimizer.step(model.named_parameters_mut()).unwrap();
+        assert_eq!(model.parameters()[0].tensor().to_vec(), weight);
+        assert_eq!(model.parameters()[1].tensor().to_vec(), [bias]);
+        assert_eq!(optimizer.state()["weight"].shape, [1, 2]);
+        assert_eq!(optimizer.state()["weight"].velocity, velocity);
+    }
+    assert_eq!(optimizer.state()["bias"].velocity, [1.5]);
+    assert!(
+        optimizer
+            .state()
+            .keys()
+            .map(String::as_str)
+            .eq(["bias", "weight"])
+    );
 }

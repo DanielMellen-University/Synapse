@@ -6,7 +6,7 @@ use crate::{Tensor, nn::Parameter};
 
 mod sgd;
 
-pub use sgd::{Sgd, SgdConfig};
+pub use sgd::{Sgd, SgdConfig, SgdParameterState};
 
 /// Updates trainable parameters using their accumulated gradients.
 pub trait Optimizer {
@@ -29,6 +29,12 @@ pub enum OptimizerError {
     InvalidOption { name: &'static str, value: f32 },
     /// The same name was registered more than once for an update.
     DuplicateParameter { name: String },
+    /// A registered parameter does not match the shape in its optimizer state.
+    StateShape {
+        name: String,
+        expected: Vec<usize>,
+        actual: Vec<usize>,
+    },
 }
 
 impl fmt::Display for OptimizerError {
@@ -36,6 +42,14 @@ impl fmt::Display for OptimizerError {
         match self {
             Self::InvalidOption { name, value } => write!(f, "invalid {name} value {value}"),
             Self::DuplicateParameter { name } => write!(f, "duplicate parameter name {name:?}"),
+            Self::StateShape {
+                name,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "parameter {name:?} has shape {actual:?}, expected {expected:?} from optimizer state"
+            ),
         }
     }
 }
@@ -48,6 +62,30 @@ fn nonnegative(name: &'static str, value: f32) -> Result<(), OptimizerError> {
     } else {
         Err(OptimizerError::InvalidOption { name, value })
     }
+}
+
+fn unit_interval(name: &'static str, value: f32) -> Result<(), OptimizerError> {
+    if (0.0..1.0).contains(&value) {
+        Ok(())
+    } else {
+        Err(OptimizerError::InvalidOption { name, value })
+    }
+}
+
+fn check_state_shape(
+    name: &str,
+    state: &[usize],
+    parameter: &Parameter,
+) -> Result<(), OptimizerError> {
+    let actual = parameter.tensor().shape();
+    if state != actual {
+        return Err(OptimizerError::StateShape {
+            name: name.into(),
+            expected: state.to_vec(),
+            actual: actual.to_vec(),
+        });
+    }
+    Ok(())
 }
 
 fn validate_names(parameters: &[(String, &mut Parameter)]) -> Result<(), OptimizerError> {
