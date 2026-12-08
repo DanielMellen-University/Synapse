@@ -12,13 +12,16 @@ impl Tensor {
         let mut data = vec![0.0; len];
         if len != 0 {
             let inner = strides[axis];
+            let contiguous = self.is_contiguous();
             for slice in 0..len / width {
                 let start = slice / inner * width * inner + slice % inner;
                 let indices = (start..start + (width - 1) * inner + 1).step_by(inner);
-                let values = indices.clone().map(|index| {
-                    let offset = strided_offset(&self.shape, &self.strides, index);
-                    self.data[offset]
-                });
+                let source = if contiguous {
+                    start
+                } else {
+                    strided_offset(&self.shape, &self.strides, start)
+                };
+                let values = (0..width).map(|index| self.data[source + index * self.strides[axis]]);
                 let normalization = LogSoftmax::new(values.clone());
                 for (index, value) in indices.zip(values) {
                     data[index] = normalization.apply(value) as f32;
@@ -63,6 +66,7 @@ impl LogSoftmax {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{GradCheckOptions, gradcheck};
 
     #[test]
     fn log_softmax_normalizes_logits_and_backpropagates() {
@@ -83,6 +87,40 @@ mod tests {
                 .to_vec()
                 .iter()
                 .all(|g| g.abs() < 1e-6)
+        );
+    }
+
+    #[test]
+    fn log_softmax_checks_gradients_along_each_axis_of_a_transpose() {
+        let input = Tensor::from_vec(&[2, 3], vec![0.1, 0.2, 0.5, 0.8, -0.4, 0.3]).unwrap();
+        let weights = Tensor::from_vec(&[3, 2], vec![0.2, 0.7, 0.3, -0.5, 0.9, -0.4]).unwrap();
+        for axis in 0..2 {
+            gradcheck(
+                std::slice::from_ref(&input),
+                |x| {
+                    let output = x[0].transpose(0, 1)?.log_softmax(axis)?;
+                    Ok(output.multiply(&weights)?.sum_tensor())
+                },
+                GradCheckOptions::default(),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn log_softmax_preserves_empty_slices_and_checks_the_axis() {
+        let input = Tensor::zeros(&[2, 0, 3]).unwrap().with_grad();
+        let output = input.log_softmax(2).unwrap();
+        assert_eq!(output.shape(), &[2, 0, 3]);
+        output.sum_tensor().backward().unwrap();
+        assert_eq!(input.grad().unwrap().shape(), &[2, 0, 3]);
+        assert_eq!(
+            input.log_softmax(1).unwrap_err(),
+            TensorError::EmptyReduction
+        );
+        assert_eq!(
+            input.log_softmax(3).unwrap_err(),
+            TensorError::InvalidAxis { axis: 3, rank: 3 }
         );
     }
 }
