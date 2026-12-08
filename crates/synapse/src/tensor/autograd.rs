@@ -1,9 +1,21 @@
 use super::{Tensor, TensorError};
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::{HashMap, HashSet, hash_map::Entry},
+    ptr,
+    sync::{Arc, Mutex},
+};
+
+type Backward = dyn Fn(usize, &Tensor) -> Result<Tensor, TensorError> + Send + Sync;
+
+struct Operation {
+    parents: Vec<(usize, Arc<Node>)>,
+    backward: Box<Backward>,
+}
 
 #[derive(Default)]
 pub(super) struct Node {
     gradient: Mutex<Option<Tensor>>,
+    operation: Option<Operation>,
 }
 
 impl std::fmt::Debug for Node {
@@ -16,12 +28,38 @@ impl Node {
     fn accumulate(&self, gradient: Tensor) {
         let mut stored = self.gradient.lock().unwrap();
         *stored = Some(match stored.take() {
-            Some(previous) => previous
-                .add(&gradient)
-                .expect("gradients for the same tensor have the same shape"),
+            Some(previous) => add_gradients(&previous, &gradient),
             None => gradient,
         });
     }
+}
+
+fn add_gradients(left: &Tensor, right: &Tensor) -> Tensor {
+    left.add(right)
+        .expect("gradients for the same tensor have the same shape")
+}
+
+fn topological_order(root: &Node) -> Vec<&Node> {
+    let mut visited = HashSet::new();
+    let mut stack = vec![(root, false)];
+    let mut order = Vec::new();
+    while let Some((node, expanded)) = stack.pop() {
+        if expanded {
+            order.push(node);
+        } else if visited.insert(ptr::from_ref(node)) {
+            stack.push((node, true));
+            if let Some(operation) = &node.operation {
+                stack.extend(
+                    operation
+                        .parents
+                        .iter()
+                        .rev()
+                        .map(|(_, parent)| (&**parent, false)),
+                );
+            }
+        }
+    }
+    order
 }
 
 impl Tensor {
@@ -66,9 +104,71 @@ impl Tensor {
                 shape: self.shape.clone(),
             });
         }
-        let node = self.node.as_ref().ok_or(TensorError::GradNotTracked)?;
-        node.accumulate(Self::scalar(1.0));
+        self.backward_with(&Self::scalar(1.0))
+    }
+
+    /// Backpropagates with an output gradient of the same shape as this tensor.
+    /// Each pass adds its gradients to those already stored on the graph.
+    pub fn backward_with(&self, gradient: &Self) -> Result<(), TensorError> {
+        let root = self.node.as_deref().ok_or(TensorError::GradNotTracked)?;
+        if gradient.shape != self.shape {
+            return Err(TensorError::GradientShape {
+                output: self.shape.clone(),
+                gradient: gradient.shape.clone(),
+            });
+        }
+
+        let order = topological_order(root);
+        let mut pending = HashMap::from([(ptr::from_ref(root), gradient.detach())]);
+        let mut completed = Vec::with_capacity(order.len());
+        for node in order.into_iter().rev() {
+            let gradient = pending
+                .remove(&ptr::from_ref(node))
+                .expect("reachable gradient");
+            if let Some(operation) = &node.operation {
+                for (index, parent) in &operation.parents {
+                    let contribution = (operation.backward)(*index, &gradient)?;
+                    match pending.entry(Arc::as_ptr(parent)) {
+                        Entry::Occupied(mut entry) => {
+                            entry.insert(add_gradients(entry.get(), &contribution));
+                        }
+                        Entry::Vacant(entry) => {
+                            entry.insert(contribution);
+                        }
+                    }
+                }
+            }
+            completed.push((node, gradient));
+        }
+        for (node, gradient) in completed {
+            node.accumulate(gradient);
+        }
         Ok(())
+    }
+
+    pub(super) fn record<const N: usize, F>(
+        mut self,
+        inputs: [&Self; N],
+        build_backward: impl FnOnce(&Self) -> F,
+    ) -> Self
+    where
+        F: Fn(usize, &Self) -> Result<Self, TensorError> + Send + Sync + 'static,
+    {
+        let parents: Vec<_> = inputs
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, input)| Some((index, Arc::clone(input.node.as_ref()?))))
+            .collect();
+        if !parents.is_empty() {
+            self.node = Some(Arc::new(Node {
+                gradient: Mutex::default(),
+                operation: Some(Operation {
+                    parents,
+                    backward: Box::new(build_backward(&self)),
+                }),
+            }));
+        }
+        self
     }
 }
 
@@ -128,5 +228,33 @@ mod tests {
             Err(TensorError::NonScalarBackward { shape: vec![1] })
         );
         assert!(vector.grad().is_none());
+    }
+
+    #[test]
+    fn topological_backward_propagates_through_transpose_views() {
+        let leaf = Tensor::zeros(&[2, 3]).unwrap().with_grad();
+        let view = leaf.transpose(0, 1).unwrap();
+        let output = view.transpose(1, 0).unwrap();
+        let seed = Tensor::from_vec(&[2, 3], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+            .unwrap()
+            .with_grad();
+        output.backward_with(&seed).unwrap();
+        assert_eq!(
+            view.grad().unwrap().to_vec(),
+            [1.0, 4.0, 2.0, 5.0, 3.0, 6.0]
+        );
+        assert_eq!(leaf.grad().unwrap().to_vec(), seed.to_vec());
+        assert_eq!(output.grad().unwrap().to_vec(), seed.to_vec());
+        assert!(seed.grad().is_none());
+        assert!(!output.grad().unwrap().requires_grad());
+
+        assert_eq!(
+            view.backward_with(&seed),
+            Err(TensorError::GradientShape {
+                output: vec![3, 2],
+                gradient: vec![2, 3]
+            })
+        );
+        assert_eq!(leaf.grad().unwrap().to_vec(), seed.to_vec());
     }
 }

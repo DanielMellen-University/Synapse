@@ -45,6 +45,11 @@ pub enum TensorError {
     GradNotTracked,
     /// Backward without an explicit gradient requires a rank-zero output.
     NonScalarBackward { shape: Vec<usize> },
+    /// A supplied gradient must have the same shape as the output.
+    GradientShape {
+        output: Vec<usize>,
+        gradient: Vec<usize>,
+    },
 }
 
 impl fmt::Display for TensorError {
@@ -80,6 +85,12 @@ impl fmt::Display for TensorError {
             Self::GradNotTracked => f.write_str("tensor does not track gradients"),
             Self::NonScalarBackward { shape } => {
                 write!(f, "backward requires a scalar output, got shape {shape:?}")
+            }
+            Self::GradientShape { output, gradient } => {
+                write!(
+                    f,
+                    "gradient shape {gradient:?} does not match output {output:?}"
+                )
             }
         }
     }
@@ -227,7 +238,9 @@ impl Tensor {
         let mut view = self.detach();
         view.shape.swap(first_axis, second_axis);
         view.strides.swap(first_axis, second_axis);
-        Ok(view)
+        Ok(view.record([self], |_| {
+            move |_, gradient| gradient.transpose(first_axis, second_axis)
+        }))
     }
 
     fn axis_size(&self, axis: usize) -> Result<usize, TensorError> {
