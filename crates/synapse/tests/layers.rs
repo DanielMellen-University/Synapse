@@ -1,6 +1,7 @@
 use synapse::{
     GradCheckOptions, Tensor, TensorError, gradcheck,
     nn::{Embedding, LayerNorm, Linear, Module, Parameter},
+    no_grad,
 };
 
 struct Network {
@@ -97,4 +98,49 @@ fn checks_composed_forward_and_gradients_for_all_registered_parameters() {
         GradCheckOptions::default(),
     )
     .unwrap();
+}
+
+#[test]
+fn trains_the_composed_network_using_only_registered_parameters() {
+    let mut network = Network {
+        embedding: Embedding::new(4, 3, 11).unwrap(),
+        norm: LayerNorm::new(3, 0.02).unwrap(),
+        projection: Linear::new(3, 2, true, 12).unwrap(),
+    };
+    let ids = [2, 0, 2, 1];
+    let target =
+        Tensor::from_vec(&[4, 2], vec![0.7, -0.3, -0.2, 0.8, 0.7, -0.3, 0.2, -0.6]).unwrap();
+    let evaluate = |network: &Network| {
+        let residual = network.forward(&ids)?.subtract(&target)?;
+        residual.multiply(&residual)?.mean_tensor()
+    };
+    let initial = no_grad(|| evaluate(&network)).unwrap();
+    assert!(!initial.requires_grad());
+    let before: Vec<_> = network
+        .parameters()
+        .iter()
+        .map(|parameter| parameter.tensor().to_vec())
+        .collect();
+
+    for _ in 0..80 {
+        network.zero_grad();
+        evaluate(&network).unwrap().backward().unwrap();
+        no_grad(|| {
+            for parameter in network.parameters_mut() {
+                let step = parameter.grad().unwrap().multiply(&Tensor::scalar(0.05))?;
+                parameter.replace(parameter.tensor().subtract(&step)?)?;
+            }
+            Ok::<_, TensorError>(())
+        })
+        .unwrap();
+    }
+
+    let start = initial.to_vec()[0];
+    let end = no_grad(|| evaluate(&network)).unwrap().to_vec()[0];
+    assert!(end < 0.1 * start, "loss went from {start} to {end}");
+    let after = network.parameters();
+    for (initial_values, parameter) in before.iter().zip(&after) {
+        assert_ne!(*initial_values, parameter.tensor().to_vec());
+    }
+    assert_eq!(before[0][9..], after[0].tensor().to_vec()[9..]);
 }
