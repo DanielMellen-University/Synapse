@@ -35,7 +35,18 @@ impl Tensor {
 
     /// Subtracts elementwise with trailing-dimension broadcasting.
     pub fn subtract(&self, right: &Self) -> Result<Self, TensorError> {
-        self.binary(right, |left, right| left - right)
+        let output = self.binary(right, |left, right| left - right)?;
+        Ok(output.record([self, right], |_| {
+            let shapes = [self.shape.clone(), right.shape.clone()];
+            move |index, gradient| {
+                let reduced = gradient.sum_to_shape(&shapes[index])?;
+                Ok(if index == 0 {
+                    reduced
+                } else {
+                    reduced.negate()
+                })
+            }
+        }))
     }
 
     /// Multiplies elementwise with trailing-dimension broadcasting.
@@ -159,6 +170,21 @@ mod tests {
     #[test]
     fn checks_broadcast_addition_with_finite_differences() {
         check_broadcast_derivatives(Tensor::add);
+    }
+
+    #[test]
+    fn checks_broadcast_subtraction_with_finite_differences() {
+        check_broadcast_derivatives(Tensor::subtract);
+    }
+
+    #[test]
+    fn subtract_backward_applies_the_sign_when_only_the_right_input_is_tracked() {
+        let left = Tensor::ones(&[2, 2]).unwrap();
+        let right = Tensor::zeros(&[2]).unwrap().with_grad();
+        let seed = Tensor::from_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        left.subtract(&right).unwrap().backward_with(&seed).unwrap();
+        assert_eq!(right.grad().unwrap().to_vec(), [-4.0, -6.0]);
+        assert!(left.grad().is_none());
     }
 
     #[test]
