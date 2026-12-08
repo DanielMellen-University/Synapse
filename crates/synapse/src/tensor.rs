@@ -23,6 +23,10 @@ pub enum TensorError {
         index: Vec<usize>,
         shape: Vec<usize>,
     },
+    /// The requested shape has a different number of elements.
+    ReshapeSize { from: Vec<usize>, to: Vec<usize> },
+    /// A reshape view requires contiguous row-major storage.
+    NonContiguous,
 }
 
 impl fmt::Display for TensorError {
@@ -35,6 +39,13 @@ impl fmt::Display for TensorError {
             Self::InvalidIndex { index, shape } => {
                 write!(f, "index {index:?} is invalid for shape {shape:?}")
             }
+            Self::ReshapeSize { from, to } => {
+                write!(
+                    f,
+                    "cannot reshape {from:?} to {to:?}: element counts differ"
+                )
+            }
+            Self::NonContiguous => f.write_str("reshape requires a contiguous tensor"),
         }
     }
 }
@@ -133,8 +144,55 @@ impl Tensor {
         self.values().collect()
     }
 
+    /// Returns whether the storage follows logical row-major order.
+    pub fn is_contiguous(&self) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+        let mut expected_stride = 1;
+        for (&size, &stride) in self.shape.iter().zip(&self.strides).rev() {
+            if size > 1 && stride != expected_stride {
+                return false;
+            }
+            expected_stride *= size;
+        }
+        true
+    }
+
+    /// Borrows the values as a slice when they are stored in row-major order.
+    pub fn as_slice(&self) -> Option<&[f32]> {
+        self.is_contiguous().then_some(self.data.as_slice())
+    }
+
+    /// Creates a contiguous view with a different shape and the same element count.
+    pub fn reshape(&self, shape: &[usize]) -> Result<Self, TensorError> {
+        let (strides, len) = dense_layout(shape)?;
+        if len != self.len() {
+            return Err(TensorError::ReshapeSize {
+                from: self.shape.clone(),
+                to: shape.to_vec(),
+            });
+        }
+        if !self.is_contiguous() {
+            return Err(TensorError::NonContiguous);
+        }
+        Ok(Self {
+            data: Arc::clone(&self.data),
+            shape: shape.to_vec(),
+            strides,
+        })
+    }
+
     fn values(&self) -> impl Iterator<Item = f32> + '_ {
-        (0..self.len()).map(|linear| self.data[strided_offset(&self.shape, &self.strides, linear)])
+        let contiguous = self.is_contiguous();
+        (0..self.len()).map(move |linear| {
+            let offset = if contiguous {
+                linear
+            } else {
+                strided_offset(&self.shape, &self.strides, linear)
+            };
+            self.data[offset]
+        })
     }
 }
 
@@ -214,6 +272,38 @@ mod tests {
         assert_eq!(tensor.get(&[1, 2, 0]).unwrap(), 20.0);
         assert_eq!(tensor.to_vec(), values);
         assert_eq!(Tensor::scalar(7.0).get(&[]).unwrap(), 7.0);
+    }
+
+    #[test]
+    fn reshapes_without_copying_values() {
+        let tensor = Tensor::from_vec(&[2, 3], vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0]).unwrap();
+        let view = tensor.reshape(&[3, 1, 2]).unwrap();
+        assert_eq!(view.shape(), &[3, 1, 2]);
+        assert_eq!(view.strides(), &[2, 2, 1]);
+        assert_eq!(view.get(&[2, 0, 1]).unwrap(), 5.0);
+        assert_eq!(view.as_slice(), tensor.as_slice());
+        assert!(Arc::ptr_eq(&view.data, &tensor.data));
+    }
+
+    #[test]
+    fn reshapes_scalars_and_empty_tensors_and_checks_element_count() {
+        let scalar = Tensor::scalar(3.0);
+        assert_eq!(scalar.reshape(&[1, 1]).unwrap().get(&[0, 0]).unwrap(), 3.0);
+        assert_eq!(scalar.reshape(&[]).unwrap().get(&[]).unwrap(), 3.0);
+        assert!(
+            Tensor::zeros(&[2, 0])
+                .unwrap()
+                .reshape(&[0])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            scalar.reshape(&[2]).unwrap_err(),
+            TensorError::ReshapeSize {
+                from: vec![],
+                to: vec![2]
+            }
+        );
     }
 
     #[test]
