@@ -24,6 +24,14 @@ impl Tensor {
         })
     }
 
+    /// Computes the square root of each element with IEEE 754 semantics.
+    pub fn sqrt(&self) -> Self {
+        self.unary(f32::sqrt).record([self], |output| {
+            let root = output.detach();
+            move |_, gradient| gradient.divide(&root.multiply(&Self::scalar(2.0))?)
+        })
+    }
+
     /// Adds elementwise, broadcasting matching or size-one trailing dimensions.
     pub fn add(&self, right: &Self) -> Result<Self, TensorError> {
         let output = self.binary(right, |left, right| left + right)?;
@@ -176,6 +184,23 @@ impl Tensor {
 mod tests {
     use super::*;
     use crate::{GradCheckOptions, gradcheck};
+
+    #[test]
+    fn square_root_maps_values_and_backpropagates_through_a_view() {
+        let input = Tensor::from_vec(&[2, 2], vec![0.25, 1.0, 4.0, 9.0])
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap();
+        assert_eq!(input.sqrt().to_vec(), [0.5, 2.0, 1.0, 3.0]);
+        assert_eq!(Tensor::scalar(0.0).sqrt().to_vec(), [0.0]);
+        assert!(Tensor::scalar(-1.0).sqrt().to_vec()[0].is_nan());
+        gradcheck(
+            &[input],
+            |x| Ok(x[0].sqrt().sum_tensor()),
+            GradCheckOptions::default(),
+        )
+        .unwrap();
+    }
 
     fn check_broadcast_derivatives(op: fn(&Tensor, &Tensor) -> Result<Tensor, TensorError>) {
         let left = Tensor::from_vec(&[3, 1, 2], vec![0.25, 0.5, -0.2, 0.75, 0.45, -0.5])
