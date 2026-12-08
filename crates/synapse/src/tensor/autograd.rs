@@ -2,7 +2,7 @@ use super::{Tensor, TensorError};
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet, hash_map::Entry},
-    ptr,
+    mem, ptr,
     sync::{Arc, Mutex},
 };
 
@@ -46,6 +46,23 @@ pub(super) struct Node {
 impl std::fmt::Debug for Node {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Node").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        let Some(operation) = &mut self.operation else {
+            return;
+        };
+        // Release exclusively owned ancestors iteratively, just as backward visits them.
+        let mut parents = mem::take(&mut operation.parents);
+        while let Some((_, parent)) = parents.pop() {
+            if let Some(mut node) = Arc::into_inner(parent)
+                && let Some(operation) = &mut node.operation
+            {
+                parents.append(&mut operation.parents);
+            }
+        }
     }
 }
 
@@ -207,6 +224,24 @@ impl Tensor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deep_graph_backward_and_drop_fit_on_a_small_stack() {
+        let worker = std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(|| {
+                let leaf = Tensor::scalar(1.0).with_grad();
+                let mut output = leaf.clone();
+                for _ in 0..10_000 {
+                    output = output.negate();
+                }
+                output.backward().unwrap();
+                assert_eq!(leaf.grad().unwrap().to_vec(), [1.0]);
+                drop(output);
+            })
+            .unwrap();
+        worker.join().unwrap();
+    }
 
     #[test]
     fn no_grad_is_nested_and_thread_local() {
