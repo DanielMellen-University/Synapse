@@ -14,7 +14,7 @@ impl Tensor {
 
     /// Sums all elements into a rank-zero tensor, preserving gradient tracking.
     pub fn sum_tensor(&self) -> Self {
-        self.record_sum(Self::scalar(self.sum()), None)
+        self.record_linear_reduction(Self::scalar(self.sum()), None, 1.0)
     }
 
     /// Returns the arithmetic mean, or an error if the tensor is empty.
@@ -23,6 +23,13 @@ impl Tensor {
             return Err(TensorError::EmptyReduction);
         }
         Ok(self.sum() / self.len() as f32)
+    }
+
+    /// Averages all elements into a rank-zero tensor, preserving gradient tracking.
+    /// Returns an error if the tensor is empty.
+    pub fn mean_tensor(&self) -> Result<Self, TensorError> {
+        let output = Self::scalar(self.mean()?);
+        Ok(self.record_linear_reduction(output, None, 1.0 / self.len() as f32))
     }
 
     /// Returns the largest element or NaN if any element is NaN.
@@ -37,13 +44,14 @@ impl Tensor {
     /// A zero-length axis produces zeros.
     pub fn sum_axis(&self, axis: usize) -> Result<Self, TensorError> {
         let output = self.reduce_axis(axis, Reduction::Sum)?;
-        Ok(self.record_sum(output, Some(axis)))
+        Ok(self.record_linear_reduction(output, Some(axis), 1.0))
     }
 
     /// Averages along an axis and removes it from the result's shape.
     /// Returns an error for a zero-length axis.
     pub fn mean_axis(&self, axis: usize) -> Result<Self, TensorError> {
-        self.reduce_axis(axis, Reduction::Mean)
+        let output = self.reduce_axis(axis, Reduction::Mean)?;
+        Ok(self.record_linear_reduction(output, Some(axis), 1.0 / self.shape[axis] as f32))
     }
 
     /// Takes the maximum along an axis and removes it from the result's shape.
@@ -52,18 +60,20 @@ impl Tensor {
         self.reduce_axis(axis, Reduction::Max)
     }
 
-    fn record_sum(&self, output: Self, axis: Option<usize>) -> Self {
+    fn record_linear_reduction(&self, output: Self, axis: Option<usize>, scale: f32) -> Self {
         output.record([self], |_| {
             let shape = self.shape.clone();
             move |_, gradient| {
                 let Some(axis) = axis else {
-                    return Self::full(&shape, gradient.data[0]);
+                    return Self::full(&shape, gradient.data[0] * scale);
                 };
                 let mut source_strides = gradient.strides.clone();
                 source_strides.insert(axis, 0);
                 let (strides, len) = dense_layout(&shape)?;
                 let data = (0..len)
-                    .map(|index| gradient.data[strided_offset(&shape, &source_strides, index)])
+                    .map(|index| {
+                        gradient.data[strided_offset(&shape, &source_strides, index)] * scale
+                    })
                     .collect();
                 Ok(Self::from_dense_parts(&shape, strides, data))
             }
@@ -136,6 +146,39 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn checks_mean_reductions_with_finite_differences() {
+        let input = [
+            Tensor::from_vec(&[2, 3, 2], (0..12).map(|n| n as f32 / 8.0).collect())
+                .unwrap()
+                .transpose(0, 2)
+                .unwrap(),
+        ];
+        gradcheck(&input, |x| x[0].mean_tensor(), GradCheckOptions::default()).unwrap();
+        for axis in 0..3 {
+            gradcheck(
+                &input,
+                |x| Ok(x[0].mean_axis(axis)?.exp().sum_tensor()),
+                GradCheckOptions::default(),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn mean_backward_reads_an_axis_seed_in_logical_order() {
+        let input = Tensor::zeros(&[2, 3, 2]).unwrap().with_grad();
+        let seed = Tensor::from_vec(&[2, 2], vec![3.0, 6.0, 9.0, 12.0])
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap();
+        input.mean_axis(1).unwrap().backward_with(&seed).unwrap();
+        assert_eq!(
+            input.grad().unwrap().to_vec(),
+            [1.0, 3.0, 1.0, 3.0, 1.0, 3.0, 2.0, 4.0, 2.0, 4.0, 2.0, 4.0]
+        );
     }
 
     #[test]
