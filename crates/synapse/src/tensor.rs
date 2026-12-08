@@ -42,6 +42,8 @@ pub enum TensorError {
     },
     /// A layer input must have the requested number of features in its last dimension.
     FeatureShape { features: usize, shape: Vec<usize> },
+    /// LayerNorm epsilon must be finite and positive.
+    InvalidEpsilon,
     /// An index has the wrong rank or a component is out of bounds.
     InvalidIndex {
         index: Vec<usize>,
@@ -96,6 +98,7 @@ impl fmt::Display for TensorError {
                     "expected last dimension of size {features}, got shape {shape:?}"
                 )
             }
+            Self::InvalidEpsilon => f.write_str("epsilon must be finite and positive"),
             Self::InvalidIndex { index, shape } => {
                 write!(f, "index {index:?} is invalid for shape {shape:?}")
             }

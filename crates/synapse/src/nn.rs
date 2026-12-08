@@ -4,10 +4,12 @@ use crate::{Tensor, TensorError};
 
 mod embedding;
 mod init;
+mod layer_norm;
 mod linear;
 mod parameter;
 
 pub use embedding::Embedding;
+pub use layer_norm::LayerNorm;
 pub use linear::Linear;
 pub use parameter::Parameter;
 
