@@ -204,6 +204,73 @@ mod tests {
     }
 
     #[test]
+    fn fast_matmul_matches_for_empty_skinny_and_aligned_products() {
+        for [rows, depth, columns] in [
+            [0, 5, 7],
+            [7, 0, 9],
+            [5, 7, 0],
+            [0, 0, 0],
+            [1, 1, 1],
+            [1, 257, 129],
+            [65, 257, 1],
+            [193, 1, 127],
+            [2 * ROW_BLOCK, 2 * DEPTH_BLOCK, COLUMN_BLOCK],
+        ] {
+            let left = patterned_matrix(rows, depth, 14);
+            let right = patterned_matrix(depth, columns, 15);
+            assert_matches_reference(&left, &right);
+        }
+    }
+
+    #[test]
+    fn fast_matmul_matches_reference_errors_and_large_empty_shapes() {
+        let left = Tensor::zeros(&[2, 3]).unwrap();
+        for right in [Tensor::scalar(1.0), Tensor::zeros(&[2, 1]).unwrap()] {
+            assert_eq!(
+                left.matmul(&right).unwrap_err(),
+                left.matmul_reference(&right).unwrap_err()
+            );
+        }
+
+        let huge_empty = Tensor::zeros(&[usize::MAX, 0]).unwrap();
+        let empty = Tensor::zeros(&[0, 0]).unwrap();
+        assert_matches_reference(&huge_empty, &empty);
+        let impossible_output = Tensor::zeros(&[0, 1]).unwrap();
+        assert_eq!(
+            huge_empty.matmul(&impossible_output).unwrap_err(),
+            TensorError::ShapeOverflow {
+                shape: vec![usize::MAX, 1]
+            }
+        );
+    }
+
+    #[test]
+    fn fast_matmul_matches_the_reference_for_nonfinite_values() {
+        let left = Tensor::from_vec(&[1, 2], vec![0.0, 1.0]).unwrap();
+        let columns = COLUMN_BLOCK + 17;
+        let mut values = vec![1.0; 2 * columns];
+        values[0] = f32::INFINITY;
+        values[columns] = f32::NEG_INFINITY;
+        values[columns + 1] = f32::NEG_INFINITY;
+        values[2 * columns - 1] = f32::NAN;
+        let right = Tensor::from_vec(&[2, columns], values).unwrap();
+        let actual = left.matmul(&right).unwrap();
+        let expected = left.matmul_reference(&right).unwrap();
+        for (&actual, &expected) in actual
+            .as_slice()
+            .unwrap()
+            .iter()
+            .zip(expected.as_slice().unwrap())
+        {
+            if expected.is_nan() {
+                assert!(actual.is_nan());
+            } else {
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
     fn reference_multiplies_rectangular_matrices() {
         let left = Tensor::from_vec(&[2, 3], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
         let right = Tensor::from_vec(&[3, 2], vec![7.0, 8.0, 9.0, 10.0, 11.0, 12.0]).unwrap();
