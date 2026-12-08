@@ -1,6 +1,31 @@
 use super::{Tensor, TensorError, dense_layout};
+use std::borrow::Cow;
+
+const ROW_BLOCK: usize = 16;
+const DEPTH_BLOCK: usize = 64;
+const COLUMN_BLOCK: usize = 64;
 
 impl Tensor {
+    /// Multiplies two rank-two tensors in cache-sized blocks.
+    pub fn matmul(&self, right: &Self) -> Result<Self, TensorError> {
+        let [rows, depth, columns] = self.matmul_dimensions(right)?;
+        let shape = [rows, columns];
+        let (strides, len) = dense_layout(&shape)?;
+        let mut data = vec![0.0; len];
+        if len != 0 && depth != 0 {
+            let left = row_major_data(self);
+            let right = row_major_data(right);
+            let block_rows = rows.min(ROW_BLOCK);
+            for (output, left) in data
+                .chunks_mut(block_rows * columns)
+                .zip(left.chunks(block_rows * depth))
+            {
+                multiply_row_block(output, left, &right, depth, columns);
+            }
+        }
+        Ok(Self::from_dense_parts(&shape, strides, data))
+    }
+
     /// Multiplies two rank-two tensors with a scalar dot product for each output.
     ///
     /// This reference implementation reads through tensor strides directly.
@@ -37,9 +62,94 @@ impl Tensor {
     }
 }
 
+fn row_major_data(tensor: &Tensor) -> Cow<'_, [f32]> {
+    match tensor.as_slice() {
+        Some(values) => Cow::Borrowed(values),
+        None => Cow::Owned(tensor.to_vec()),
+    }
+}
+
+fn multiply_row_block(
+    output: &mut [f32],
+    left: &[f32],
+    right: &[f32],
+    depth: usize,
+    columns: usize,
+) {
+    for column_start in (0..columns).step_by(COLUMN_BLOCK) {
+        let column_end = (column_start + COLUMN_BLOCK).min(columns);
+        for depth_start in (0..depth).step_by(DEPTH_BLOCK) {
+            let depth_end = (depth_start + DEPTH_BLOCK).min(depth);
+            let right_tile = &right
+                [depth_start * columns + column_start..(depth_end - 1) * columns + column_end];
+            for (output_row, left_row) in output
+                .chunks_exact_mut(columns)
+                .zip(left.chunks_exact(depth))
+            {
+                accumulate_scalar(
+                    &mut output_row[column_start..column_end],
+                    &left_row[depth_start..depth_end],
+                    right_tile,
+                    columns,
+                );
+            }
+        }
+    }
+}
+
+fn accumulate_scalar(output: &mut [f32], left: &[f32], right: &[f32], right_stride: usize) {
+    for (&value, right_row) in left.iter().zip(right.chunks(right_stride)) {
+        for (sum, &right_value) in output.iter_mut().zip(right_row) {
+            *sum += value * right_value;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn patterned_matrix(rows: usize, columns: usize, mut state: u32) -> Tensor {
+        let values = (0..rows * columns)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((state >> 16) as f32 - 32_768.0) / 32_768.0
+            })
+            .collect();
+        Tensor::from_vec(&[rows, columns], values).unwrap()
+    }
+
+    fn assert_matches_reference(left: &Tensor, right: &Tensor) {
+        let expected = left.matmul_reference(right).unwrap();
+        let actual = left.matmul(right).unwrap();
+        assert_eq!(actual.shape(), expected.shape());
+        assert_close(actual.as_slice().unwrap(), expected.as_slice().unwrap());
+    }
+
+    fn assert_close(actual: &[f32], expected: &[f32]) {
+        assert_eq!(actual.len(), expected.len());
+        for (index, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
+            let tolerance = 1e-5 * expected.abs().max(1.0);
+            assert!(
+                (actual - expected).abs() <= tolerance,
+                "output at index {index}: got {actual}, expected {expected} (tolerance {tolerance})"
+            );
+        }
+    }
+
+    #[test]
+    fn blocked_matmul_matches_the_reference_across_partial_tiles() {
+        let left = patterned_matrix(ROW_BLOCK + 3, DEPTH_BLOCK + 5, 2);
+        let right = patterned_matrix(DEPTH_BLOCK + 5, COLUMN_BLOCK + 11, 3);
+        assert_matches_reference(&left, &right);
+    }
+
+    #[test]
+    fn blocked_matmul_packs_transposed_matrices_in_logical_order() {
+        let left = patterned_matrix(11, 7, 4).transpose(0, 1).unwrap();
+        let right = patterned_matrix(13, 11, 5).transpose(0, 1).unwrap();
+        assert_matches_reference(&left, &right);
+    }
 
     #[test]
     fn reference_multiplies_rectangular_matrices() {
