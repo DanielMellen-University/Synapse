@@ -1,6 +1,7 @@
 use std::{error::Error, fmt, mem::size_of, sync::Arc};
 
 mod elementwise;
+mod matmul;
 mod reduction;
 
 /// An immutable `f32` tensor with shared storage and a strided layout.
@@ -34,6 +35,8 @@ pub enum TensorError {
     InvalidAxis { axis: usize, rank: usize },
     /// An elementwise operation received incompatible shapes.
     BroadcastShape { left: Vec<usize>, right: Vec<usize> },
+    /// Matrix multiplication requires two rank-two tensors with matching inner dimensions.
+    MatmulShape { left: Vec<usize>, right: Vec<usize> },
     /// Mean and maximum require at least one element on the reduced dimension.
     EmptyReduction,
 }
@@ -60,6 +63,12 @@ impl fmt::Display for TensorError {
             }
             Self::BroadcastShape { left, right } => {
                 write!(f, "cannot broadcast shapes {left:?} and {right:?}")
+            }
+            Self::MatmulShape { left, right } => {
+                write!(
+                    f,
+                    "cannot multiply matrices with shapes {left:?} and {right:?}"
+                )
             }
             Self::EmptyReduction => f.write_str("reduction requires at least one element"),
         }
