@@ -1,6 +1,13 @@
 use super::{Tensor, TensorError, dense_layout, strided_offset};
 use std::iter;
 
+const GELU_SCALE: f32 = 0.797_884_6; // sqrt(2 / pi)
+const GELU_CUBIC: f32 = 0.044_715;
+
+fn gelu_tanh(value: f32) -> f32 {
+    (GELU_SCALE * value * (1.0 + GELU_CUBIC * value * value)).tanh()
+}
+
 impl Tensor {
     /// Negates each element.
     pub fn negate(&self) -> Self {
@@ -21,6 +28,41 @@ impl Tensor {
         self.unary(f32::ln).record([self], |_| {
             let input = self.detach();
             move |_, gradient| gradient.divide(&input)
+        })
+    }
+
+    /// Computes the square root of each element with IEEE 754 semantics.
+    pub fn sqrt(&self) -> Self {
+        self.unary(f32::sqrt).record([self], |output| {
+            let root = output.detach();
+            move |_, gradient| gradient.divide(&root.multiply(&Self::scalar(2.0))?)
+        })
+    }
+
+    /// Applies the GPT-style tanh approximation of GELU elementwise.
+    pub fn gelu(&self) -> Self {
+        self.unary(|value| {
+            let gate = gelu_tanh(value);
+            if gate == -1.0 {
+                0.0
+            } else {
+                value * (0.5 * (1.0 + gate))
+            }
+        })
+        .record([self], |_| {
+            let input = self.detach();
+            move |_, gradient| {
+                let slope = input.unary(|value| {
+                    let gate = gelu_tanh(value);
+                    let probability = 0.5 * (1.0 + gate);
+                    if gate.abs() == 1.0 {
+                        return probability;
+                    }
+                    let inner_slope = GELU_SCALE * (1.0 + 3.0 * GELU_CUBIC * value * value);
+                    probability + 0.5 * value * (1.0 - gate * gate) * inner_slope
+                });
+                gradient.multiply(&slope)
+            }
         })
     }
 
@@ -176,6 +218,60 @@ impl Tensor {
 mod tests {
     use super::*;
     use crate::{GradCheckOptions, gradcheck};
+
+    #[test]
+    fn gelu_matches_fixed_values_and_finite_differences() {
+        let input = Tensor::from_vec(&[5], vec![-3.0, -1.0, 0.0, 1.0, 3.0]).unwrap();
+        let output = input.gelu();
+        assert_eq!(output.shape(), input.shape());
+        for (actual, expected) in output.to_vec().into_iter().zip([
+            -0.003_637_392,
+            -0.158_808,
+            0.0,
+            0.841_192,
+            2.996_362_7,
+        ]) {
+            assert!((actual - expected).abs() < 1e-6);
+        }
+        let coefficients = Tensor::from_vec(&[5], vec![0.2, -1.5, 0.7, -0.4, 0.3]).unwrap();
+        gradcheck(
+            &[input],
+            |x| Ok(x[0].gelu().multiply(&coefficients)?.sum_tensor()),
+            GradCheckOptions::default(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn gelu_handles_saturated_inputs_and_gradients() {
+        let input = Tensor::from_vec(
+            &[4],
+            vec![f32::NEG_INFINITY, -f32::MAX, f32::MAX, f32::INFINITY],
+        )
+        .unwrap()
+        .with_grad();
+        let output = input.gelu();
+        assert_eq!(output.to_vec(), [0.0, 0.0, f32::MAX, f32::INFINITY]);
+        output.sum_tensor().backward().unwrap();
+        assert_eq!(input.grad().unwrap().to_vec(), [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn square_root_maps_values_and_backpropagates_through_a_view() {
+        let input = Tensor::from_vec(&[2, 2], vec![0.25, 1.0, 4.0, 9.0])
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap();
+        assert_eq!(input.sqrt().to_vec(), [0.5, 2.0, 1.0, 3.0]);
+        assert_eq!(Tensor::scalar(0.0).sqrt().to_vec(), [0.0]);
+        assert!(Tensor::scalar(-1.0).sqrt().to_vec()[0].is_nan());
+        gradcheck(
+            &[input],
+            |x| Ok(x[0].sqrt().sum_tensor()),
+            GradCheckOptions::default(),
+        )
+        .unwrap();
+    }
 
     fn check_broadcast_derivatives(op: fn(&Tensor, &Tensor) -> Result<Tensor, TensorError>) {
         let left = Tensor::from_vec(&[3, 1, 2], vec![0.25, 0.5, -0.2, 0.75, 0.45, -0.5])

@@ -10,7 +10,7 @@ Done when the stable Rust workspace passes CI and tests cover `f32` storage, ind
 
 Done when backward passes through composed tensor operations, including broadcasting and shared inputs, agree with finite-difference gradients.
 
-## M3. Trainable layers
+## M3. Trainable layers (done)
 
 Done when linear, embedding, and LayerNorm layers pass fixed forward and gradient checks and can be composed into a trainable network.
 

@@ -2,6 +2,7 @@ use std::{error::Error, fmt, mem::size_of, sync::Arc};
 
 mod autograd;
 mod elementwise;
+mod gather;
 mod gradcheck;
 mod matmul;
 mod reduction;
@@ -28,11 +29,30 @@ pub enum TensorError {
     ShapeOverflow { shape: Vec<usize> },
     /// The input buffer length differs from the shape's element count.
     DataLength { expected: usize, actual: usize },
+    /// A tensor has a different shape from the required shape.
+    ShapeMismatch {
+        expected: Vec<usize>,
+        actual: Vec<usize>,
+    },
+    /// A layer parameter needs a specific rank and nonzero dimensions.
+    ParameterDimensions {
+        name: &'static str,
+        rank: usize,
+        shape: Vec<usize>,
+    },
+    /// A layer input must have the requested number of features in its last dimension.
+    FeatureShape { features: usize, shape: Vec<usize> },
+    /// LayerNorm epsilon must be finite and positive.
+    InvalidEpsilon,
     /// An index has the wrong rank or a component is out of bounds.
     InvalidIndex {
         index: Vec<usize>,
         shape: Vec<usize>,
     },
+    /// Gathering rows requires a rank-two tensor.
+    GatherShape { shape: Vec<usize> },
+    /// A row index is outside the input tensor.
+    GatherIndex { index: usize, rows: usize },
     /// The requested shape has a different number of elements.
     ReshapeSize { from: Vec<usize>, to: Vec<usize> },
     /// A reshape view requires contiguous row-major storage.
@@ -63,8 +83,30 @@ impl fmt::Display for TensorError {
             Self::DataLength { expected, actual } => {
                 write!(f, "expected {expected} elements, got {actual}")
             }
+            Self::ShapeMismatch { expected, actual } => {
+                write!(f, "expected shape {expected:?}, got {actual:?}")
+            }
+            Self::ParameterDimensions { name, rank, shape } => {
+                write!(
+                    f,
+                    "{name} must have rank {rank} with nonzero dimensions, got shape {shape:?}"
+                )
+            }
+            Self::FeatureShape { features, shape } => {
+                write!(
+                    f,
+                    "expected last dimension of size {features}, got shape {shape:?}"
+                )
+            }
+            Self::InvalidEpsilon => f.write_str("epsilon must be finite and positive"),
             Self::InvalidIndex { index, shape } => {
                 write!(f, "index {index:?} is invalid for shape {shape:?}")
+            }
+            Self::GatherShape { shape } => {
+                write!(f, "gathering rows requires a matrix, got shape {shape:?}")
+            }
+            Self::GatherIndex { index, rows } => {
+                write!(f, "row index {index} is out of bounds for {rows} rows")
             }
             Self::ReshapeSize { from, to } => {
                 write!(
@@ -112,6 +154,15 @@ impl Tensor {
                 actual: data.len(),
             });
         }
+        Ok(Self::from_dense_parts(shape, strides, data))
+    }
+
+    pub(crate) fn from_fn(
+        shape: &[usize],
+        mut element: impl FnMut() -> f32,
+    ) -> Result<Self, TensorError> {
+        let (strides, len) = dense_layout(shape)?;
+        let data = (0..len).map(|_| element()).collect();
         Ok(Self::from_dense_parts(shape, strides, data))
     }
 
@@ -213,6 +264,17 @@ impl Tensor {
     /// Borrows the values as a slice when they are stored in row-major order.
     pub fn as_slice(&self) -> Option<&[f32]> {
         self.is_contiguous().then_some(self.data.as_slice())
+    }
+
+    /// Returns a contiguous tensor with the same logical values and shape.
+    /// Shares storage if the input is already contiguous.
+    pub fn contiguous(&self) -> Self {
+        if self.is_contiguous() {
+            return self.clone();
+        }
+        Self::from_vec(&self.shape, self.to_vec())
+            .expect("copying a tensor preserves its valid shape")
+            .record([self], |_| move |_, gradient| Ok(gradient.clone()))
     }
 
     /// Creates a contiguous view with a different shape and the same element count.
@@ -428,6 +490,28 @@ mod tests {
         assert_eq!(view.as_slice(), None);
         assert_eq!(view.reshape(&[6]).unwrap_err(), TensorError::NonContiguous);
         assert_eq!(view.transpose(0, 1).unwrap().as_slice(), tensor.as_slice());
+    }
+
+    #[test]
+    fn contiguous_copies_a_transpose_and_preserves_its_gradient() {
+        let input = Tensor::zeros(&[2, 3]).unwrap().with_grad();
+        let view = input.transpose(0, 1).unwrap();
+        let output = view.contiguous();
+        assert_eq!(output.shape(), &[3, 2]);
+        assert_eq!(output.strides(), &[2, 1]);
+        assert!(!Arc::ptr_eq(&view.data, &output.data));
+        assert!(Arc::ptr_eq(&output.data, &output.contiguous().data));
+        let seed = Tensor::from_vec(&[3, 2], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+        output.backward_with(&seed).unwrap();
+        assert_eq!(view.grad().unwrap().to_vec(), seed.to_vec());
+        assert_eq!(
+            input.grad().unwrap().to_vec(),
+            [1.0, 3.0, 5.0, 2.0, 4.0, 6.0]
+        );
+        assert_eq!(
+            seed.transpose(0, 1).unwrap().contiguous().to_vec(),
+            [1.0, 3.0, 5.0, 2.0, 4.0, 6.0]
+        );
     }
 
     #[test]

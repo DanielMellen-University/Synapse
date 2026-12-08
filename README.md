@@ -56,9 +56,38 @@ fn main() -> Result<(), TensorError> {
 }
 ```
 
+## Trainable layers
+
+The `nn` module provides `Linear` with optional bias, `Embedding` for integer token IDs, and `LayerNorm` with learnable gain and bias. Linear projects the last dimension, and LayerNorm normalizes the last dimension using population variance plus epsilon. Embedding appends the feature dimension to the ID shape and adds gradients for repeated IDs. Use `Tensor::gelu()` for the GPT-style tanh approximation to GELU.
+
+`Module` exposes parameters by stable names in registration order. Use `Parameter::grad()` to read gradients, `Module::zero_grad()` to clear them, and `Parameter::replace()` to update values between passes. Use `no_grad` for evaluation without recording a graph.
+
+Random weights use SplitMix64 with an explicit `u64` seed. Linear samples from `[-1/sqrt(in_features), 1/sqrt(in_features))`, and Embedding samples from `[-0.02, 0.02)`. Linear bias and LayerNorm bias start at zero, and LayerNorm gain starts at one.
+
+```rust
+use synapse::{
+    TensorError,
+    nn::{Embedding, LayerNorm, Linear, Module},
+};
+
+fn main() -> Result<(), TensorError> {
+    let embedding = Embedding::new(8, 4, 7)?;
+    let norm = LayerNorm::new(4, 1e-5)?;
+    let projection = Linear::new(4, 2, true, 8)?;
+
+    let features = embedding.forward(&[3, 1, 3])?;
+    let logits = projection.forward(&norm.forward(&features)?)?;
+    assert_eq!(logits.shape(), &[3, 2]);
+
+    logits.sum_tensor().backward()?;
+    assert!(embedding.parameters()[0].grad().is_some());
+    Ok(())
+}
+```
+
 ## Testing
 
-CI checks formatting, runs Clippy with warnings denied, and runs the tests on stable Rust. Matmul tests compare the blocked scalar and available SIMD paths with the reference on dense and transposed inputs, partial tiles, and empty dimensions. The `gradcheck` utility compares autograd with central finite differences for each operation and for composed expressions using broadcasting and shared inputs.
+CI checks formatting, runs Clippy with warnings denied, and runs the tests on stable Rust. Matmul tests compare the blocked scalar and available SIMD paths with the reference on dense and transposed inputs, partial tiles, and empty dimensions. The `gradcheck` utility compares autograd with central finite differences for tensor operations, individual layers, and a composed embedding, LayerNorm, and linear network. A training test verifies that updating the registered parameters reduces the network's loss.
 
 ```sh
 cargo +stable fmt --all -- --check
