@@ -5,9 +5,11 @@ use std::{collections::HashSet, error::Error, fmt};
 use crate::{Tensor, nn::Parameter};
 
 mod adamw;
+mod clipping;
 mod sgd;
 
 pub use adamw::{AdamW, AdamWConfig, AdamWParameterState};
+pub use clipping::clip_grad_norm;
 pub use sgd::{Sgd, SgdConfig, SgdParameterState};
 
 /// Updates trainable parameters using their accumulated gradients.
@@ -39,6 +41,8 @@ pub enum OptimizerError {
     },
     /// A parameter's AdamW step counter cannot be incremented.
     StepOverflow { name: String },
+    /// At least one gradient element is NaN or infinite.
+    NonFiniteGradientNorm,
 }
 
 impl fmt::Display for OptimizerError {
@@ -55,6 +59,7 @@ impl fmt::Display for OptimizerError {
                 "parameter {name:?} has shape {actual:?}, expected {expected:?} from optimizer state"
             ),
             Self::StepOverflow { name } => write!(f, "AdamW step counter overflow for {name:?}"),
+            Self::NonFiniteGradientNorm => f.write_str("global gradient norm is not finite"),
         }
     }
 }

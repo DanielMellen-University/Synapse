@@ -1,7 +1,7 @@
 use synapse::{
     Tensor,
-    nn::{Linear, Module},
-    optim::{AdamW, AdamWConfig, Optimizer, Sgd, SgdConfig},
+    nn::{Linear, Module, Parameter},
+    optim::{AdamW, AdamWConfig, Optimizer, OptimizerError, Sgd, SgdConfig, clip_grad_norm},
 };
 
 #[test]
@@ -206,4 +206,53 @@ fn adamw_keeps_the_second_moment_finite_for_a_large_gradient() {
     optimizer.step(model.named_parameters_mut()).unwrap();
     assert_eq!(model.parameters()[0].tensor().to_vec(), [-0.25]);
     assert!(optimizer.state()["weight"].second_moment[0].is_finite());
+}
+
+#[test]
+fn clips_the_global_norm_and_counts_shared_gradients_once() {
+    let first = Parameter::new(Tensor::scalar(0.0));
+    let shared = Parameter::new(first.tensor().clone());
+    let second = Parameter::new(Tensor::scalar(0.0));
+    let unused = Parameter::new(Tensor::scalar(0.0));
+    first.tensor().backward_with(&Tensor::scalar(3.0)).unwrap();
+    second
+        .tensor()
+        .backward_with(&Tensor::scalar(-4.0))
+        .unwrap();
+    let parameters = [&first, &shared, &second, &unused];
+    assert_eq!(clip_grad_norm(&parameters, 10.0).unwrap(), 5.0);
+    assert_eq!(first.grad().unwrap().to_vec(), [3.0]);
+    assert_eq!(clip_grad_norm(&parameters, 2.5).unwrap(), 5.0);
+    assert_eq!(first.grad().unwrap().to_vec(), [1.5]);
+    assert_eq!(shared.grad().unwrap().to_vec(), [1.5]);
+    assert_eq!(second.grad().unwrap().to_vec(), [-2.0]);
+    assert!(unused.grad().is_none());
+    assert_eq!(clip_grad_norm(&parameters, 0.0).unwrap(), 2.5);
+    assert_eq!(clip_grad_norm(&parameters, 0.0).unwrap(), 0.0);
+}
+
+#[test]
+fn clipping_handles_large_strided_gradients_and_rejects_nonfinite_norms() {
+    let first = Parameter::new(Tensor::zeros(&[2, 2]).unwrap());
+    let seed = Tensor::from_vec(&[2, 2], vec![f32::MAX, 0.0, -f32::MAX, 0.0])
+        .unwrap()
+        .transpose(0, 1)
+        .unwrap();
+    first.tensor().backward_with(&seed).unwrap();
+    let norm = clip_grad_norm(&[&first], 1.0).unwrap();
+    assert!(norm > f64::from(f32::MAX));
+    let scale = 0.5f32.sqrt();
+    assert_eq!(first.grad().unwrap().to_vec(), [scale, -scale, 0.0, 0.0]);
+
+    let second = Parameter::new(Tensor::scalar(0.0));
+    second
+        .tensor()
+        .backward_with(&Tensor::scalar(f32::INFINITY))
+        .unwrap();
+    assert_eq!(
+        clip_grad_norm(&[&first, &second], 0.5),
+        Err(OptimizerError::NonFiniteGradientNorm)
+    );
+    assert_eq!(first.grad().unwrap().to_vec(), [scale, -scale, 0.0, 0.0]);
+    assert_eq!(second.grad().unwrap().to_vec(), [f32::INFINITY]);
 }
