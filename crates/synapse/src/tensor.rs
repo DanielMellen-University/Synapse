@@ -5,6 +5,8 @@ mod elementwise;
 mod matmul;
 mod reduction;
 
+pub use autograd::no_grad;
+
 /// An `f32` tensor with immutable shared values and a strided layout.
 ///
 /// Dimensions follow row-major order in newly created tensors. A rank-zero

@@ -1,9 +1,34 @@
 use super::{Tensor, TensorError};
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet, hash_map::Entry},
     ptr,
     sync::{Arc, Mutex},
 };
+
+thread_local! {
+    static RECORDING: Cell<bool> = const { Cell::new(true) };
+}
+
+struct RecordingGuard(bool);
+
+impl Drop for RecordingGuard {
+    fn drop(&mut self) {
+        RECORDING.set(self.0);
+    }
+}
+
+pub(super) fn with_recording<T>(enabled: bool, f: impl FnOnce() -> T) -> T {
+    let _guard = RecordingGuard(RECORDING.replace(enabled));
+    f()
+}
+
+/// Runs a closure with operation recording disabled on the current thread.
+/// The previous setting is restored when the closure returns or unwinds.
+/// Explicit leaf creation with [`Tensor::with_grad`] remains available.
+pub fn no_grad<T>(f: impl FnOnce() -> T) -> T {
+    with_recording(false, f)
+}
 
 type Backward = dyn Fn(usize, &Tensor) -> Result<Tensor, TensorError> + Send + Sync;
 
@@ -118,8 +143,12 @@ impl Tensor {
             });
         }
 
+        no_grad(|| Self::propagate(root, gradient.detach()))
+    }
+
+    fn propagate(root: &Node, gradient: Self) -> Result<(), TensorError> {
         let order = topological_order(root);
-        let mut pending = HashMap::from([(ptr::from_ref(root), gradient.detach())]);
+        let mut pending = HashMap::from([(ptr::from_ref(root), gradient)]);
         let mut completed = Vec::with_capacity(order.len());
         for node in order.into_iter().rev() {
             let gradient = pending
@@ -154,6 +183,9 @@ impl Tensor {
     where
         F: Fn(usize, &Self) -> Result<Self, TensorError> + Send + Sync + 'static,
     {
+        if !RECORDING.get() {
+            return self;
+        }
         let parents: Vec<_> = inputs
             .into_iter()
             .enumerate()
@@ -175,6 +207,30 @@ impl Tensor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_grad_is_nested_and_thread_local() {
+        let leaf = Tensor::zeros(&[2, 3]).unwrap().with_grad();
+        let forward = || leaf.transpose(0, 1).unwrap();
+        no_grad(|| {
+            assert!(!forward().requires_grad());
+            assert!(!no_grad(forward).requires_grad());
+            assert!(!forward().requires_grad());
+            assert!(
+                std::thread::scope(|scope| scope.spawn(forward).join().unwrap()).requires_grad()
+            );
+            assert!(Tensor::scalar(0.0).with_grad().requires_grad());
+        });
+        assert!(forward().requires_grad());
+    }
+
+    #[test]
+    fn no_grad_restores_recording_after_a_panic() {
+        let leaf = Tensor::zeros(&[2, 3]).unwrap().with_grad();
+        let result = std::panic::catch_unwind(|| no_grad(|| panic!("stop recording")));
+        assert!(result.is_err());
+        assert!(leaf.transpose(0, 1).unwrap().requires_grad());
+    }
 
     #[test]
     fn tracks_leaf_identity_independently_of_value_storage() {

@@ -2,4 +2,4 @@
 
 mod tensor;
 
-pub use tensor::{Tensor, TensorError};
+pub use tensor::{Tensor, TensorError, no_grad};
