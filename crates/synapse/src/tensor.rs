@@ -34,6 +34,14 @@ pub enum TensorError {
         expected: Vec<usize>,
         actual: Vec<usize>,
     },
+    /// A layer parameter needs a specific rank and nonzero dimensions.
+    ParameterDimensions {
+        name: &'static str,
+        rank: usize,
+        shape: Vec<usize>,
+    },
+    /// A layer input must have the requested number of features in its last dimension.
+    FeatureShape { features: usize, shape: Vec<usize> },
     /// An index has the wrong rank or a component is out of bounds.
     InvalidIndex {
         index: Vec<usize>,
@@ -75,6 +83,18 @@ impl fmt::Display for TensorError {
             }
             Self::ShapeMismatch { expected, actual } => {
                 write!(f, "expected shape {expected:?}, got {actual:?}")
+            }
+            Self::ParameterDimensions { name, rank, shape } => {
+                write!(
+                    f,
+                    "{name} must have rank {rank} with nonzero dimensions, got shape {shape:?}"
+                )
+            }
+            Self::FeatureShape { features, shape } => {
+                write!(
+                    f,
+                    "expected last dimension of size {features}, got shape {shape:?}"
+                )
             }
             Self::InvalidIndex { index, shape } => {
                 write!(f, "index {index:?} is invalid for shape {shape:?}")

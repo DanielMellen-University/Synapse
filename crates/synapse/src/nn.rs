@@ -2,8 +2,10 @@
 
 use crate::{Tensor, TensorError};
 
+mod linear;
 mod parameter;
 
+pub use linear::Linear;
 pub use parameter::Parameter;
 
 /// A differentiable forward pass with registered trainable parameters.
@@ -56,6 +58,31 @@ fn require_shape(tensor: &Tensor, expected: &[usize]) -> Result<(), TensorError>
         });
     }
     Ok(())
+}
+
+fn parameter_shape<const N: usize>(
+    name: &'static str,
+    shape: &[usize],
+) -> Result<[usize; N], TensorError> {
+    <[usize; N]>::try_from(shape)
+        .ok()
+        .filter(|shape| !shape.contains(&0))
+        .ok_or_else(|| TensorError::ParameterDimensions {
+            name,
+            rank: N,
+            shape: shape.to_vec(),
+        })
+}
+
+fn feature_axis(input: &Tensor, features: usize) -> Result<usize, TensorError> {
+    if input.shape().last() == Some(&features) {
+        Ok(input.rank() - 1)
+    } else {
+        Err(TensorError::FeatureShape {
+            features,
+            shape: input.shape().to_vec(),
+        })
+    }
 }
 
 #[cfg(test)]
