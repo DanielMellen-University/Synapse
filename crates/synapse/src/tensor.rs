@@ -356,7 +356,7 @@ impl Tensor {
             })
     }
 
-    fn values(&self) -> impl Iterator<Item = f32> + '_ {
+    pub(crate) fn values(&self) -> impl Iterator<Item = f32> + '_ {
         let contiguous = self.is_contiguous();
         (0..self.len()).map(move |linear| {
             let offset = if contiguous {

@@ -1,0 +1,70 @@
+//! Gradient-based updates for named module parameters.
+
+use std::{collections::HashSet, error::Error, fmt};
+
+use crate::{Tensor, nn::Parameter};
+
+mod sgd;
+
+pub use sgd::{Sgd, SgdConfig};
+
+/// Updates trainable parameters using their accumulated gradients.
+pub trait Optimizer {
+    /// Returns the learning rate used for the next step.
+    fn learning_rate(&self) -> f32;
+
+    /// Sets a finite, nonnegative learning rate for subsequent steps.
+    fn set_learning_rate(&mut self, learning_rate: f32) -> Result<(), OptimizerError>;
+
+    /// Updates the parameters returned by [`crate::nn::Module::named_parameters_mut`].
+    /// Parameters without gradients are skipped. Each updated parameter becomes
+    /// a fresh tracked leaf with no accumulated gradient.
+    fn step(&mut self, parameters: Vec<(String, &mut Parameter)>) -> Result<(), OptimizerError>;
+}
+
+/// An error in optimizer configuration or inputs.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OptimizerError {
+    /// An option is outside the supported range.
+    InvalidOption { name: &'static str, value: f32 },
+    /// The same name was registered more than once for an update.
+    DuplicateParameter { name: String },
+}
+
+impl fmt::Display for OptimizerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidOption { name, value } => write!(f, "invalid {name} value {value}"),
+            Self::DuplicateParameter { name } => write!(f, "duplicate parameter name {name:?}"),
+        }
+    }
+}
+
+impl Error for OptimizerError {}
+
+fn nonnegative(name: &'static str, value: f32) -> Result<(), OptimizerError> {
+    if value.is_finite() && value >= 0.0 {
+        Ok(())
+    } else {
+        Err(OptimizerError::InvalidOption { name, value })
+    }
+}
+
+fn validate_names(parameters: &[(String, &mut Parameter)]) -> Result<(), OptimizerError> {
+    let mut names = HashSet::with_capacity(parameters.len());
+    for (name, _) in parameters {
+        if !names.insert(name) {
+            return Err(OptimizerError::DuplicateParameter { name: name.clone() });
+        }
+    }
+
+    Ok(())
+}
+
+fn replace_values(parameter: &mut Parameter, values: Vec<f32>) {
+    let tensor = Tensor::from_vec(parameter.tensor().shape(), values)
+        .expect("optimizer updates preserve parameter length");
+    parameter
+        .replace(tensor)
+        .expect("optimizer updates preserve parameter shape");
+}
