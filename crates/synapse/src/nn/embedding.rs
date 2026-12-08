@@ -51,6 +51,7 @@ impl Module<[usize]> for Embedding {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{GradCheckOptions, gradcheck};
 
     #[test]
     fn looks_up_fixed_embedding_values_for_sequence_and_shaped_ids() {
@@ -75,5 +76,52 @@ mod tests {
         assert_eq!(weight, values(105));
         assert_ne!(weight, values(106));
         assert!(weight.iter().all(|value| (-0.02..0.02).contains(value)));
+    }
+
+    #[test]
+    fn checks_embedding_gradients_with_repeated_and_unused_rows() {
+        let weight = Tensor::from_vec(&[3, 2], vec![0.2, 0.4, 0.7, -0.5, 0.3, -0.1]).unwrap();
+        let seed =
+            Tensor::from_vec(&[2, 2, 2], vec![0.3, -0.5, 0.8, 0.1, 0.4, 0.2, -0.1, 0.6]).unwrap();
+        gradcheck(
+            &[weight],
+            |x| {
+                let layer = Embedding::from_tensor(x[0].clone())?;
+                Ok(layer
+                    .forward_shaped(&[2, 0, 2, 2], &[2, 2])?
+                    .multiply(&seed)?
+                    .sum_tensor())
+            },
+            GradCheckOptions::default(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn handles_empty_sequences_and_rejects_invalid_tables_and_ids() {
+        let embedding = Embedding::new(3, 2, 0).unwrap();
+        let empty = embedding.forward(&[]).unwrap();
+        assert_eq!(empty.shape(), &[0, 2]);
+        empty.sum_tensor().backward().unwrap();
+        assert_eq!(embedding.weight.grad().unwrap().to_vec(), [0.0; 6]);
+        assert_eq!(
+            embedding.forward(&[1, 3]).unwrap_err(),
+            TensorError::GatherIndex { index: 3, rows: 3 }
+        );
+        assert_eq!(
+            embedding.forward_shaped(&[1, 0], &[1]).unwrap_err(),
+            TensorError::DataLength {
+                expected: 1,
+                actual: 2
+            }
+        );
+        assert!(matches!(
+            Embedding::new(3, 0, 0),
+            Err(TensorError::ParameterDimensions { .. })
+        ));
+        assert!(matches!(
+            Embedding::from_tensor(Tensor::ones(&[3]).unwrap()),
+            Err(TensorError::ParameterDimensions { .. })
+        ));
     }
 }
