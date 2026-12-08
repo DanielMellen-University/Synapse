@@ -43,11 +43,36 @@ impl Tensor {
                 actual: data.len(),
             });
         }
-        Ok(Self {
+        Ok(Self::from_dense_parts(shape, strides, data))
+    }
+
+    /// Creates a rank-zero tensor containing `value`.
+    pub fn scalar(value: f32) -> Self {
+        Self::from_dense_parts(&[], vec![], vec![value])
+    }
+
+    /// Creates a row-major tensor filled with `value`.
+    pub fn full(shape: &[usize], value: f32) -> Result<Self, TensorError> {
+        let (strides, len) = dense_layout(shape)?;
+        Ok(Self::from_dense_parts(shape, strides, vec![value; len]))
+    }
+
+    /// Creates a row-major tensor filled with zeros.
+    pub fn zeros(shape: &[usize]) -> Result<Self, TensorError> {
+        Self::full(shape, 0.0)
+    }
+
+    /// Creates a row-major tensor filled with ones.
+    pub fn ones(shape: &[usize]) -> Result<Self, TensorError> {
+        Self::full(shape, 1.0)
+    }
+
+    fn from_dense_parts(shape: &[usize], strides: Vec<usize>, data: Vec<f32>) -> Self {
+        Self {
             data: Arc::new(data),
             shape: shape.to_vec(),
             strides,
-        })
+        }
     }
 
     /// Returns the size of each dimension in axis order.
@@ -117,6 +142,19 @@ mod tests {
         let empty = Tensor::from_vec(&[0, usize::MAX, usize::MAX], vec![]).unwrap();
         assert_eq!(empty.strides(), &[0, 0, 0]);
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn creates_filled_tensors() {
+        assert_eq!(Tensor::scalar(-2.0).data.as_slice(), &[-2.0]);
+        assert_eq!(Tensor::full(&[4], 0.5).unwrap().data.as_slice(), &[0.5; 4]);
+        assert_eq!(Tensor::zeros(&[2, 4]).unwrap().data.as_slice(), &[0.0; 8]);
+        assert_eq!(Tensor::ones(&[2, 4]).unwrap().data.as_slice(), &[1.0; 8]);
+        assert!(Tensor::ones(&[4, 0]).unwrap().is_empty());
+        assert!(matches!(
+            Tensor::zeros(&[usize::MAX]),
+            Err(TensorError::ShapeOverflow { .. })
+        ));
     }
 
     #[test]
