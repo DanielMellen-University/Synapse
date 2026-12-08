@@ -1,4 +1,4 @@
-use super::{Module, Parameter, feature_axis, parameter_shape, require_shape};
+use super::{Module, Parameter, feature_axis, init, parameter_shape, require_shape};
 use crate::{Tensor, TensorError};
 
 /// An affine projection along the last input dimension.
@@ -9,6 +9,21 @@ pub struct Linear {
 }
 
 impl Linear {
+    /// Initializes weights uniformly in `[-1/sqrt(in_features), 1/sqrt(in_features))`
+    /// using the given seed. The optional bias starts at zero.
+    pub fn new(
+        in_features: usize,
+        out_features: usize,
+        bias: bool,
+        seed: u64,
+    ) -> Result<Self, TensorError> {
+        let shape = parameter_shape::<2>("weight", &[out_features, in_features])?;
+        let bound = 1.0 / (in_features as f32).sqrt();
+        let weight = init::uniform(&shape, bound, seed)?;
+        let bias = bias.then(|| Tensor::zeros(&[out_features])).transpose()?;
+        Self::from_tensors(weight, bias)
+    }
+
     /// Creates a layer from weights shaped `[out_features, in_features]` and
     /// an optional bias shaped `[out_features]`.
     pub fn from_tensors(weight: Tensor, bias: Option<Tensor>) -> Result<Self, TensorError> {
@@ -79,5 +94,17 @@ mod tests {
         assert_eq!(output.shape(), &[1, 2, 2]);
         assert_eq!(output.to_vec(), [-3.0, -2.0, 5.0, 8.0]);
         assert_eq!(layer.named_parameters().len(), 1);
+    }
+
+    #[test]
+    fn initializes_linear_from_the_seed_with_fan_in_scaling() {
+        let first = Linear::new(4, 3, true, 7).unwrap();
+        let same_seed = Linear::new(4, 3, false, 7).unwrap();
+        let other_seed = Linear::new(4, 3, true, 8).unwrap();
+        let weight = first.weight.tensor().to_vec();
+        assert_eq!(weight, same_seed.weight.tensor().to_vec());
+        assert_ne!(weight, other_seed.weight.tensor().to_vec());
+        assert!(weight.iter().all(|value| (-0.5..0.5).contains(value)));
+        assert_eq!(first.bias.unwrap().tensor().to_vec(), [0.0; 3]);
     }
 }

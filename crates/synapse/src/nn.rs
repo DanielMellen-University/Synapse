@@ -2,6 +2,7 @@
 
 use crate::{Tensor, TensorError};
 
+mod init;
 mod linear;
 mod parameter;
 

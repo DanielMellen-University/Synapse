@@ -154,6 +154,15 @@ impl Tensor {
         Ok(Self::from_dense_parts(shape, strides, data))
     }
 
+    pub(crate) fn from_fn(
+        shape: &[usize],
+        mut element: impl FnMut() -> f32,
+    ) -> Result<Self, TensorError> {
+        let (strides, len) = dense_layout(shape)?;
+        let data = (0..len).map(|_| element()).collect();
+        Ok(Self::from_dense_parts(shape, strides, data))
+    }
+
     /// Creates a rank-zero tensor containing `value`.
     pub fn scalar(value: f32) -> Self {
         Self::from_dense_parts(&[], vec![], vec![value])
