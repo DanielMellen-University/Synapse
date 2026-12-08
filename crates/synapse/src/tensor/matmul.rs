@@ -1,4 +1,5 @@
 use super::{Tensor, TensorError, dense_layout};
+use rayon::prelude::*;
 use std::borrow::Cow;
 
 const ROW_BLOCK: usize = 16;
@@ -6,7 +7,7 @@ const DEPTH_BLOCK: usize = 64;
 const COLUMN_BLOCK: usize = 64;
 
 impl Tensor {
-    /// Multiplies two rank-two tensors in cache-sized blocks.
+    /// Multiplies two rank-two tensors in cache-sized blocks, parallel over output rows.
     pub fn matmul(&self, right: &Self) -> Result<Self, TensorError> {
         let [rows, depth, columns] = self.matmul_dimensions(right)?;
         let shape = [rows, columns];
@@ -16,12 +17,11 @@ impl Tensor {
             let left = row_major_data(self);
             let right = row_major_data(right);
             let block_rows = rows.min(ROW_BLOCK);
-            for (output, left) in data
-                .chunks_mut(block_rows * columns)
-                .zip(left.chunks(block_rows * depth))
-            {
-                multiply_row_block(output, left, &right, depth, columns);
-            }
+            data.par_chunks_mut(block_rows * columns)
+                .zip(left.par_chunks(block_rows * depth))
+                .for_each(|(output, left)| {
+                    multiply_row_block(output, left, &right, depth, columns)
+                });
         }
         Ok(Self::from_dense_parts(&shape, strides, data))
     }
@@ -149,6 +149,19 @@ mod tests {
         let left = patterned_matrix(11, 7, 4).transpose(0, 1).unwrap();
         let right = patterned_matrix(13, 11, 5).transpose(0, 1).unwrap();
         assert_matches_reference(&left, &right);
+    }
+
+    #[test]
+    fn parallel_matmul_matches_with_one_or_four_workers() {
+        let left = patterned_matrix(4 * ROW_BLOCK + 3, DEPTH_BLOCK + 9, 6);
+        let right = patterned_matrix(DEPTH_BLOCK + 9, 2 * COLUMN_BLOCK + 3, 7);
+        for threads in [1, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| assert_matches_reference(&left, &right));
+        }
     }
 
     #[test]
