@@ -78,4 +78,57 @@ mod tests {
             [5.0, 7.0, 0.0, 0.0, 7.0, 6.0]
         );
     }
+
+    #[test]
+    fn gathers_from_a_strided_matrix_and_reads_a_strided_gradient() {
+        let input = Tensor::from_vec(&[2, 3], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+            .unwrap()
+            .with_grad();
+        let table = input.transpose(0, 1).unwrap();
+        let output = table.gather_rows(&[2, 0, 2], &[3]).unwrap();
+        assert_eq!(output.to_vec(), [3.0, 6.0, 1.0, 4.0, 3.0, 6.0]);
+        let seed = Tensor::from_vec(&[2, 3], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap();
+        output.backward_with(&seed).unwrap();
+        assert_eq!(
+            input.grad().unwrap().to_vec(),
+            [2.0, 0.0, 4.0, 5.0, 0.0, 10.0]
+        );
+    }
+
+    #[test]
+    fn gathers_empty_shapes_and_validates_indices_and_their_shape() {
+        let input = Tensor::ones(&[2, 3]).unwrap().with_grad();
+        let empty = input.gather_rows(&[], &[2, 0]).unwrap();
+        assert_eq!(empty.shape(), &[2, 0, 3]);
+        empty.sum_tensor().backward().unwrap();
+        assert_eq!(input.grad().unwrap().to_vec(), [0.0; 6]);
+        assert_eq!(
+            input.gather_rows(&[1], &[2]).unwrap_err(),
+            TensorError::DataLength {
+                expected: 2,
+                actual: 1
+            },
+        );
+        assert_eq!(
+            input.gather_rows(&[2], &[]).unwrap_err(),
+            TensorError::GatherIndex { index: 2, rows: 2 },
+        );
+        assert!(matches!(
+            input.gather_rows(&[], &[usize::MAX, 2]),
+            Err(TensorError::ShapeOverflow { .. })
+        ));
+        assert!(matches!(
+            Tensor::scalar(0.0).gather_rows(&[0], &[]),
+            Err(TensorError::GatherShape { .. })
+        ));
+
+        let zero_width = Tensor::zeros(&[2, 0]).unwrap().with_grad();
+        let output = zero_width.gather_rows(&[1], &[]).unwrap();
+        assert_eq!(output.shape(), &[0]);
+        output.sum_tensor().backward().unwrap();
+        assert_eq!(zero_width.grad().unwrap().shape(), &[2, 0]);
+    }
 }
