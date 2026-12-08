@@ -17,7 +17,7 @@ pub struct Tensor {
     node: Option<Arc<autograd::Node>>,
 }
 
-/// A shape, layout, or index error from a tensor operation.
+/// An error from a tensor operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TensorError {
     /// The shape exceeds the capacity of a single `f32` allocation.
@@ -41,6 +41,10 @@ pub enum TensorError {
     MatmulShape { left: Vec<usize>, right: Vec<usize> },
     /// Mean and maximum require at least one element on the reduced dimension.
     EmptyReduction,
+    /// Backward requires a tensor that tracks gradients.
+    GradNotTracked,
+    /// Backward without an explicit gradient requires a rank-zero output.
+    NonScalarBackward { shape: Vec<usize> },
 }
 
 impl fmt::Display for TensorError {
@@ -73,6 +77,10 @@ impl fmt::Display for TensorError {
                 )
             }
             Self::EmptyReduction => f.write_str("reduction requires at least one element"),
+            Self::GradNotTracked => f.write_str("tensor does not track gradients"),
+            Self::NonScalarBackward { shape } => {
+                write!(f, "backward requires a scalar output, got shape {shape:?}")
+            }
         }
     }
 }

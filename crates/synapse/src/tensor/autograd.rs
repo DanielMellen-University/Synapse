@@ -1,4 +1,4 @@
-use super::Tensor;
+use super::{Tensor, TensorError};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -9,6 +9,18 @@ pub(super) struct Node {
 impl std::fmt::Debug for Node {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Node").finish_non_exhaustive()
+    }
+}
+
+impl Node {
+    fn accumulate(&self, gradient: Tensor) {
+        let mut stored = self.gradient.lock().unwrap();
+        *stored = Some(match stored.take() {
+            Some(previous) => previous
+                .add(&gradient)
+                .expect("gradients for the same tensor have the same shape"),
+            None => gradient,
+        });
     }
 }
 
@@ -46,6 +58,18 @@ impl Tensor {
             *node.gradient.lock().unwrap() = None;
         }
     }
+
+    /// Accumulates gradients starting with a gradient of one for a scalar output.
+    pub fn backward(&self) -> Result<(), TensorError> {
+        if self.rank() != 0 {
+            return Err(TensorError::NonScalarBackward {
+                shape: self.shape.clone(),
+            });
+        }
+        let node = self.node.as_ref().ok_or(TensorError::GradNotTracked)?;
+        node.accumulate(Self::scalar(1.0));
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -73,5 +97,36 @@ mod tests {
             leaf.node.as_ref().unwrap(),
             other_leaf.node.as_ref().unwrap()
         ));
+    }
+
+    #[test]
+    fn scalar_backward_accumulates_and_zero_grad_clears_shared_state() {
+        let leaf = Tensor::scalar(4.0).with_grad();
+        let alias = leaf.clone();
+        leaf.backward().unwrap();
+        let first = leaf.grad().unwrap();
+        alias.backward().unwrap();
+        assert_eq!(leaf.grad().unwrap().to_vec(), [2.0]);
+        assert_eq!(first.to_vec(), [1.0]);
+        assert!(!first.requires_grad());
+
+        alias.zero_grad();
+        assert!(leaf.grad().is_none());
+        leaf.backward().unwrap();
+        assert_eq!(leaf.grad().unwrap().to_vec(), [1.0]);
+    }
+
+    #[test]
+    fn scalar_backward_rejects_untracked_and_nonscalar_outputs() {
+        assert_eq!(
+            Tensor::scalar(1.0).backward(),
+            Err(TensorError::GradNotTracked)
+        );
+        let vector = Tensor::ones(&[1]).unwrap().with_grad();
+        assert_eq!(
+            vector.backward(),
+            Err(TensorError::NonScalarBackward { shape: vec![1] })
+        );
+        assert!(vector.grad().is_none());
     }
 }
