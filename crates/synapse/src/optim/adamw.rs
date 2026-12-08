@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use super::{
     Optimizer, OptimizerError, check_state_shape, nonnegative, replace_values, unit_interval,
-    validate_names,
+    validate_parameters,
 };
 use crate::nn::Parameter;
 
@@ -92,7 +92,7 @@ impl Optimizer for AdamW {
     }
 
     fn step(&mut self, parameters: Vec<(String, &mut Parameter)>) -> Result<(), OptimizerError> {
-        validate_names(&parameters)?;
+        validate_parameters(&parameters)?;
         for (name, parameter) in &parameters {
             if let Some(state) = self.state.get(name) {
                 check_state_shape(name, &state.shape, parameter)?;

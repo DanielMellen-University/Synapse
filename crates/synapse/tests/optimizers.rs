@@ -256,3 +256,83 @@ fn clipping_handles_large_strided_gradients_and_rejects_nonfinite_norms() {
     assert_eq!(first.grad().unwrap().to_vec(), [scale, -scale, 0.0, 0.0]);
     assert_eq!(second.grad().unwrap().to_vec(), [f32::INFINITY]);
 }
+
+#[test]
+fn optimizers_reject_ambiguous_parameter_registrations_before_updating() {
+    let mut sgd = Sgd::new(SgdConfig {
+        momentum: 0.5,
+        ..SgdConfig::default()
+    })
+    .unwrap();
+    let mut adamw = AdamW::new(AdamWConfig::default()).unwrap();
+    for optimizer in [&mut sgd as &mut dyn Optimizer, &mut adamw] {
+        let mut first = Parameter::new(Tensor::scalar(2.0));
+        let mut duplicate_name = Parameter::new(Tensor::scalar(4.0));
+        let mut shared_leaf = Parameter::new(first.tensor().clone());
+        first.tensor().backward().unwrap();
+        assert_eq!(
+            optimizer.step(vec![
+                ("weight".into(), &mut first),
+                ("weight".into(), &mut duplicate_name)
+            ]),
+            Err(OptimizerError::DuplicateParameter {
+                name: "weight".into()
+            })
+        );
+        assert_eq!(
+            optimizer.step(vec![
+                ("weight".into(), &mut first),
+                ("tied".into(), &mut shared_leaf)
+            ]),
+            Err(OptimizerError::SharedParameter {
+                first: "weight".into(),
+                second: "tied".into()
+            })
+        );
+        assert_eq!(first.tensor().to_vec(), [2.0]);
+        assert_eq!(first.grad().unwrap().to_vec(), [1.0]);
+    }
+    assert!(sgd.state().is_empty());
+    assert!(adamw.state().is_empty());
+}
+
+#[test]
+fn optimizers_validate_all_saved_shapes_before_replacing_parameters() {
+    let mut sgd = Sgd::new(SgdConfig {
+        momentum: 0.5,
+        ..SgdConfig::default()
+    })
+    .unwrap();
+    let mut adamw = AdamW::new(AdamWConfig::default()).unwrap();
+    for optimizer in [&mut sgd as &mut dyn Optimizer, &mut adamw] {
+        let mut first = Parameter::new(Tensor::scalar(2.0));
+        let mut second = Parameter::new(Tensor::scalar(4.0));
+        first.tensor().backward().unwrap();
+        second.tensor().backward().unwrap();
+        optimizer
+            .step(vec![
+                ("first".into(), &mut first),
+                ("second".into(), &mut second),
+            ])
+            .unwrap();
+
+        let mut resized = Parameter::new(Tensor::ones(&[1]).unwrap());
+        let previous = first.tensor().to_vec();
+        first.tensor().backward().unwrap();
+        assert_eq!(
+            optimizer.step(vec![
+                ("first".into(), &mut first),
+                ("second".into(), &mut resized)
+            ]),
+            Err(OptimizerError::StateShape {
+                name: "second".into(),
+                expected: vec![],
+                actual: vec![1]
+            })
+        );
+        assert_eq!(first.tensor().to_vec(), previous);
+        assert_eq!(first.grad().unwrap().to_vec(), [1.0]);
+    }
+    assert_eq!(sgd.state()["first"].velocity, [1.0]);
+    assert_eq!(adamw.state()["first"].step, 1);
+}

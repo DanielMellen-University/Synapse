@@ -1,6 +1,10 @@
 //! Gradient-based updates for named module parameters.
 
-use std::{collections::HashSet, error::Error, fmt};
+use std::{
+    collections::{HashMap, HashSet},
+    error::Error,
+    fmt,
+};
 
 use crate::{Tensor, nn::Parameter};
 
@@ -21,6 +25,7 @@ pub trait Optimizer {
     fn set_learning_rate(&mut self, learning_rate: f32) -> Result<(), OptimizerError>;
 
     /// Updates the parameters returned by [`crate::nn::Module::named_parameters_mut`].
+    /// Register each trainable leaf once with a unique name.
     /// Parameters without gradients are skipped. Each updated parameter becomes
     /// a fresh tracked leaf with no accumulated gradient.
     fn step(&mut self, parameters: Vec<(String, &mut Parameter)>) -> Result<(), OptimizerError>;
@@ -33,6 +38,8 @@ pub enum OptimizerError {
     InvalidOption { name: &'static str, value: f32 },
     /// The same name was registered more than once for an update.
     DuplicateParameter { name: String },
+    /// Two registered parameters share the same tracked leaf.
+    SharedParameter { first: String, second: String },
     /// A registered parameter does not match the shape in its optimizer state.
     StateShape {
         name: String,
@@ -50,6 +57,12 @@ impl fmt::Display for OptimizerError {
         match self {
             Self::InvalidOption { name, value } => write!(f, "invalid {name} value {value}"),
             Self::DuplicateParameter { name } => write!(f, "duplicate parameter name {name:?}"),
+            Self::SharedParameter { first, second } => {
+                write!(
+                    f,
+                    "parameters {first:?} and {second:?} share a tracked leaf"
+                )
+            }
             Self::StateShape {
                 name,
                 expected,
@@ -98,11 +111,18 @@ fn check_state_shape(
     Ok(())
 }
 
-fn validate_names(parameters: &[(String, &mut Parameter)]) -> Result<(), OptimizerError> {
+fn validate_parameters(parameters: &[(String, &mut Parameter)]) -> Result<(), OptimizerError> {
     let mut names = HashSet::with_capacity(parameters.len());
-    for (name, _) in parameters {
+    let mut leaves = HashMap::with_capacity(parameters.len());
+    for (name, parameter) in parameters {
         if !names.insert(name) {
             return Err(OptimizerError::DuplicateParameter { name: name.clone() });
+        }
+        if let Some(first) = leaves.insert(parameter.tensor().grad_id(), name) {
+            return Err(OptimizerError::SharedParameter {
+                first: first.clone(),
+                second: name.clone(),
+            });
         }
     }
 
