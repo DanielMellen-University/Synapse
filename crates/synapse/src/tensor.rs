@@ -6,6 +6,7 @@ mod gather;
 mod gradcheck;
 mod matmul;
 mod reduction;
+mod softmax;
 
 pub use autograd::no_grad;
 pub use gradcheck::{GradCheckError, GradCheckOptions, gradcheck};
