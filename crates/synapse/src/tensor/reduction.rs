@@ -1,0 +1,182 @@
+use super::{Tensor, TensorError, dense_layout, strided_offset};
+
+enum Reduction {
+    Sum,
+    Mean,
+    Max,
+}
+
+impl Tensor {
+    /// Sums all elements in logical order. The sum of an empty tensor is zero.
+    pub fn sum(&self) -> f32 {
+        sum_values(self.values())
+    }
+
+    /// Returns the arithmetic mean, or an error if the tensor is empty.
+    pub fn mean(&self) -> Result<f32, TensorError> {
+        if self.is_empty() {
+            return Err(TensorError::EmptyReduction);
+        }
+        Ok(self.sum() / self.len() as f32)
+    }
+
+    /// Returns the largest element or NaN if any element is NaN.
+    /// Returns an error if the tensor is empty.
+    pub fn max(&self) -> Result<f32, TensorError> {
+        self.values()
+            .reduce(max_propagating_nan)
+            .ok_or(TensorError::EmptyReduction)
+    }
+
+    /// Sums along an axis and removes it from the result's shape.
+    /// A zero-length axis produces zeros.
+    pub fn sum_axis(&self, axis: usize) -> Result<Self, TensorError> {
+        self.reduce_axis(axis, Reduction::Sum)
+    }
+
+    /// Averages along an axis and removes it from the result's shape.
+    /// Returns an error for a zero-length axis.
+    pub fn mean_axis(&self, axis: usize) -> Result<Self, TensorError> {
+        self.reduce_axis(axis, Reduction::Mean)
+    }
+
+    /// Takes the maximum along an axis and removes it from the result's shape.
+    /// Propagates NaN within each reduction and returns an error for a zero-length axis.
+    pub fn max_axis(&self, axis: usize) -> Result<Self, TensorError> {
+        self.reduce_axis(axis, Reduction::Max)
+    }
+
+    fn reduce_axis(&self, axis: usize, reduction: Reduction) -> Result<Self, TensorError> {
+        let width = self.axis_size(axis)?;
+        if width == 0 && !matches!(reduction, Reduction::Sum) {
+            return Err(TensorError::EmptyReduction);
+        }
+        let mut shape = self.shape.clone();
+        shape.remove(axis);
+        let mut source_strides = self.strides.clone();
+        let axis_stride = source_strides.remove(axis);
+        let (strides, len) = dense_layout(&shape)?;
+        let data = (0..len)
+            .map(|linear| {
+                let base = strided_offset(&shape, &source_strides, linear);
+                let values = (0..width).map(|i| self.data[base + i * axis_stride]);
+                match reduction {
+                    Reduction::Sum => sum_values(values),
+                    Reduction::Mean => sum_values(values) / width as f32,
+                    Reduction::Max => values
+                        .reduce(max_propagating_nan)
+                        .expect("the reduced axis has at least one element"),
+                }
+            })
+            .collect();
+        Ok(Self::from_dense_parts(&shape, strides, data))
+    }
+}
+
+fn sum_values(values: impl Iterator<Item = f32>) -> f32 {
+    values.fold(0.0, |total, value| total + value)
+}
+
+fn max_propagating_nan(left: f32, right: f32) -> f32 {
+    if left.is_nan() || right.is_nan() {
+        f32::NAN
+    } else {
+        left.max(right)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reduces_dense_and_transposed_tensors() {
+        let tensor = Tensor::from_vec(&[2, 3], vec![-1.0, -2.0, -3.0, -4.0, -5.0, -6.0]).unwrap();
+        for tensor in [tensor.clone(), tensor.transpose(0, 1).unwrap()] {
+            assert_eq!(tensor.sum(), -21.0);
+            assert_eq!(tensor.mean().unwrap(), -3.5);
+            assert_eq!(tensor.max().unwrap(), -1.0);
+        }
+    }
+
+    #[test]
+    fn distinguishes_empty_and_scalar_reductions() {
+        let empty = Tensor::zeros(&[2, 0]).unwrap();
+        assert_eq!(empty.sum().to_bits(), 0.0f32.to_bits());
+        assert_eq!(empty.mean().unwrap_err(), TensorError::EmptyReduction);
+        assert_eq!(empty.max().unwrap_err(), TensorError::EmptyReduction);
+
+        let scalar = Tensor::scalar(4.0);
+        assert_eq!(scalar.sum(), 4.0);
+        assert_eq!(scalar.mean().unwrap(), 4.0);
+        assert_eq!(scalar.max().unwrap(), 4.0);
+    }
+
+    #[test]
+    fn reductions_propagate_nan() {
+        for values in [vec![f32::NAN, 1.0], vec![1.0, f32::NAN]] {
+            let tensor = Tensor::from_vec(&[2], values).unwrap();
+            assert!(tensor.sum().is_nan());
+            assert!(tensor.mean().unwrap().is_nan());
+            assert!(tensor.max().unwrap().is_nan());
+        }
+    }
+
+    #[test]
+    fn reduces_noncontiguous_axes_to_dense_outputs() {
+        let tensor = Tensor::from_vec(&[2, 3, 2], (0..12).map(|n| n as f32).collect()).unwrap();
+        let view = tensor.transpose(0, 2).unwrap();
+        let sums = view.sum_axis(1).unwrap();
+        assert_eq!(sums.shape(), &[2, 2]);
+        assert_eq!(sums.to_vec(), [6.0, 24.0, 9.0, 27.0]);
+        assert_eq!(
+            view.mean_axis(0).unwrap().to_vec(),
+            [0.5, 6.5, 2.5, 8.5, 4.5, 10.5]
+        );
+        assert_eq!(
+            view.max_axis(2).unwrap().to_vec(),
+            [6.0, 8.0, 10.0, 7.0, 9.0, 11.0]
+        );
+        assert!(sums.is_contiguous());
+    }
+
+    #[test]
+    fn reduces_a_vector_to_a_scalar_and_checks_the_axis() {
+        let vector = Tensor::from_vec(&[3], vec![1.0, 2.0, 6.0]).unwrap();
+        let mean = vector.mean_axis(0).unwrap();
+        assert_eq!(mean.rank(), 0);
+        assert_eq!(mean.get(&[]).unwrap(), 3.0);
+        assert_eq!(
+            mean.sum_axis(0).unwrap_err(),
+            TensorError::InvalidAxis { axis: 0, rank: 0 }
+        );
+    }
+
+    #[test]
+    fn applies_empty_axis_identities_and_validates_output_shape() {
+        let tensor = Tensor::zeros(&[2, 0, 3]).unwrap();
+        let sums = tensor.sum_axis(1).unwrap();
+        assert_eq!(sums.shape(), &[2, 3]);
+        assert_eq!(sums.to_vec(), [0.0; 6]);
+        assert_eq!(
+            tensor.mean_axis(1).unwrap_err(),
+            TensorError::EmptyReduction
+        );
+        assert_eq!(tensor.max_axis(1).unwrap_err(), TensorError::EmptyReduction);
+        assert_eq!(tensor.mean_axis(0).unwrap().shape(), &[0, 3]);
+        assert_eq!(tensor.max_axis(2).unwrap().shape(), &[2, 0]);
+        let too_wide = Tensor::zeros(&[0, usize::MAX]).unwrap();
+        assert!(matches!(
+            too_wide.sum_axis(0),
+            Err(TensorError::ShapeOverflow { .. })
+        ));
+    }
+
+    #[test]
+    fn max_axis_propagates_nan_only_in_the_affected_output() {
+        let tensor = Tensor::from_vec(&[2, 2], vec![f32::NAN, 2.0, f32::INFINITY, 3.0]).unwrap();
+        let values = tensor.max_axis(0).unwrap().to_vec();
+        assert!(values[0].is_nan());
+        assert_eq!(values[1], 3.0);
+    }
+}

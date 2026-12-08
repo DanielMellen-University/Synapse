@@ -1,0 +1,325 @@
+use super::{Tensor, TensorError, dense_layout};
+use kernel::Kernel;
+use rayon::prelude::*;
+use std::borrow::Cow;
+
+mod kernel;
+
+const ROW_BLOCK: usize = 16;
+const DEPTH_BLOCK: usize = 64;
+const COLUMN_BLOCK: usize = 64;
+
+impl Tensor {
+    /// Multiplies two rank-two tensors in cache-sized blocks, parallel over output rows.
+    /// Selects a supported SIMD kernel at runtime and otherwise uses scalar arithmetic.
+    pub fn matmul(&self, right: &Self) -> Result<Self, TensorError> {
+        self.matmul_with_kernel(right, Kernel::detect())
+    }
+
+    fn matmul_with_kernel(&self, right: &Self, kernel: Kernel) -> Result<Self, TensorError> {
+        let [rows, depth, columns] = self.matmul_dimensions(right)?;
+        let shape = [rows, columns];
+        let (strides, len) = dense_layout(&shape)?;
+        let mut data = vec![0.0; len];
+        if len != 0 && depth != 0 {
+            let left = row_major_data(self);
+            let right = row_major_data(right);
+            if rows <= ROW_BLOCK {
+                multiply_row_block(&mut data, &left, &right, depth, columns, kernel);
+            } else {
+                data.par_chunks_mut(ROW_BLOCK * columns)
+                    .zip(left.par_chunks(ROW_BLOCK * depth))
+                    .for_each(|(output, left)| {
+                        multiply_row_block(output, left, &right, depth, columns, kernel)
+                    });
+            }
+        }
+        Ok(Self::from_dense_parts(&shape, strides, data))
+    }
+
+    /// Multiplies two rank-two tensors with a scalar dot product for each output.
+    ///
+    /// This reference implementation reads through tensor strides directly.
+    pub fn matmul_reference(&self, right: &Self) -> Result<Self, TensorError> {
+        let [rows, depth, columns] = self.matmul_dimensions(right)?;
+        let shape = [rows, columns];
+        let (strides, len) = dense_layout(&shape)?;
+        let data = (0..len)
+            .map(|linear| {
+                let row = linear / columns;
+                let column = linear % columns;
+                let mut total = 0.0;
+                for k in 0..depth {
+                    let left = self.data[row * self.strides[0] + k * self.strides[1]];
+                    let right = right.data[k * right.strides[0] + column * right.strides[1]];
+                    total += left * right;
+                }
+                total
+            })
+            .collect();
+        Ok(Self::from_dense_parts(&shape, strides, data))
+    }
+
+    fn matmul_dimensions(&self, right: &Self) -> Result<[usize; 3], TensorError> {
+        match (self.shape.as_slice(), right.shape.as_slice()) {
+            ([rows, depth], [right_depth, columns]) if depth == right_depth => {
+                Ok([*rows, *depth, *columns])
+            }
+            _ => Err(TensorError::MatmulShape {
+                left: self.shape.clone(),
+                right: right.shape.clone(),
+            }),
+        }
+    }
+}
+
+fn row_major_data(tensor: &Tensor) -> Cow<'_, [f32]> {
+    match tensor.as_slice() {
+        Some(values) => Cow::Borrowed(values),
+        None => Cow::Owned(tensor.to_vec()),
+    }
+}
+
+fn multiply_row_block(
+    output: &mut [f32],
+    left: &[f32],
+    right: &[f32],
+    depth: usize,
+    columns: usize,
+    kernel: Kernel,
+) {
+    for column_start in (0..columns).step_by(COLUMN_BLOCK) {
+        let column_end = (column_start + COLUMN_BLOCK).min(columns);
+        for depth_start in (0..depth).step_by(DEPTH_BLOCK) {
+            let depth_end = (depth_start + DEPTH_BLOCK).min(depth);
+            let right_tile = &right
+                [depth_start * columns + column_start..(depth_end - 1) * columns + column_end];
+            for (output_row, left_row) in output
+                .chunks_exact_mut(columns)
+                .zip(left.chunks_exact(depth))
+            {
+                kernel.accumulate(
+                    &mut output_row[column_start..column_end],
+                    &left_row[depth_start..depth_end],
+                    right_tile,
+                    columns,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn patterned_matrix(rows: usize, columns: usize, mut state: u32) -> Tensor {
+        let values = (0..rows * columns)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((state >> 16) as f32 - 32_768.0) / 32_768.0
+            })
+            .collect();
+        Tensor::from_vec(&[rows, columns], values).unwrap()
+    }
+
+    fn assert_matches_reference(left: &Tensor, right: &Tensor) {
+        let expected = left.matmul_reference(right).unwrap();
+        let actual = left.matmul(right).unwrap();
+        assert_eq!(actual.shape(), expected.shape());
+        assert_close(actual.as_slice().unwrap(), expected.as_slice().unwrap());
+    }
+
+    fn assert_kernel_matches_reference(left: &Tensor, right: &Tensor, kernel: Kernel) {
+        let expected = left.matmul_reference(right).unwrap();
+        let actual = left.matmul_with_kernel(right, kernel).unwrap();
+        assert_eq!(actual.shape(), expected.shape());
+        assert_close(actual.as_slice().unwrap(), expected.as_slice().unwrap());
+    }
+
+    fn assert_close(actual: &[f32], expected: &[f32]) {
+        assert_eq!(actual.len(), expected.len());
+        for (index, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
+            let tolerance = 1e-5 * expected.abs().max(1.0);
+            assert!(
+                (actual - expected).abs() <= tolerance,
+                "output at index {index}: got {actual}, expected {expected} (tolerance {tolerance})"
+            );
+        }
+    }
+
+    #[test]
+    fn blocked_matmul_matches_the_reference_across_partial_tiles() {
+        let left = patterned_matrix(ROW_BLOCK + 3, DEPTH_BLOCK + 5, 2);
+        let right = patterned_matrix(DEPTH_BLOCK + 5, COLUMN_BLOCK + 11, 3);
+        assert_matches_reference(&left, &right);
+    }
+
+    #[test]
+    fn blocked_matmul_packs_transposed_matrices_in_logical_order() {
+        let left = patterned_matrix(11, 7, 4).transpose(0, 1).unwrap();
+        let right = patterned_matrix(13, 11, 5).transpose(0, 1).unwrap();
+        assert_matches_reference(&left, &right);
+    }
+
+    #[test]
+    fn blocked_scalar_kernel_matches_the_reference() {
+        let left = patterned_matrix(ROW_BLOCK + 1, DEPTH_BLOCK + 3, 8);
+        let right = patterned_matrix(DEPTH_BLOCK + 3, COLUMN_BLOCK + 13, 9);
+        assert_kernel_matches_reference(&left, &right, Kernel::scalar());
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn avx2_matches_the_reference_with_vector_and_scalar_tails() {
+        if let Some(kernel) = Kernel::avx2() {
+            let left = patterned_matrix(ROW_BLOCK + 1, DEPTH_BLOCK + 3, 10);
+            for columns in [7, 8, 9, COLUMN_BLOCK + 13] {
+                let right = patterned_matrix(DEPTH_BLOCK + 3, columns, 11);
+                assert_kernel_matches_reference(&left, &right, kernel);
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    fn avx512_matches_the_reference_with_vector_and_scalar_tails() {
+        if let Some(kernel) = Kernel::avx512() {
+            let left = patterned_matrix(ROW_BLOCK + 1, DEPTH_BLOCK + 3, 12);
+            for columns in [15, 16, 17, COLUMN_BLOCK + 17] {
+                let right = patterned_matrix(DEPTH_BLOCK + 3, columns, 13);
+                assert_kernel_matches_reference(&left, &right, kernel);
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_matmul_matches_with_one_or_four_workers() {
+        let left = patterned_matrix(4 * ROW_BLOCK + 3, DEPTH_BLOCK + 9, 6);
+        let right = patterned_matrix(DEPTH_BLOCK + 9, 2 * COLUMN_BLOCK + 3, 7);
+        for threads in [1, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| assert_matches_reference(&left, &right));
+        }
+    }
+
+    #[test]
+    fn fast_matmul_matches_for_empty_skinny_and_aligned_products() {
+        for [rows, depth, columns] in [
+            [0, 5, 7],
+            [7, 0, 9],
+            [5, 7, 0],
+            [0, 0, 0],
+            [1, 1, 1],
+            [1, 257, 129],
+            [65, 257, 1],
+            [193, 1, 127],
+            [2 * ROW_BLOCK, 2 * DEPTH_BLOCK, COLUMN_BLOCK],
+        ] {
+            let left = patterned_matrix(rows, depth, 14);
+            let right = patterned_matrix(depth, columns, 15);
+            assert_matches_reference(&left, &right);
+        }
+    }
+
+    #[test]
+    fn fast_matmul_matches_reference_errors_and_large_empty_shapes() {
+        let left = Tensor::zeros(&[2, 3]).unwrap();
+        for right in [Tensor::scalar(1.0), Tensor::zeros(&[2, 1]).unwrap()] {
+            assert_eq!(
+                left.matmul(&right).unwrap_err(),
+                left.matmul_reference(&right).unwrap_err()
+            );
+        }
+
+        let huge_empty = Tensor::zeros(&[usize::MAX, 0]).unwrap();
+        let empty = Tensor::zeros(&[0, 0]).unwrap();
+        assert_matches_reference(&huge_empty, &empty);
+        let impossible_output = Tensor::zeros(&[0, 1]).unwrap();
+        assert_eq!(
+            huge_empty.matmul(&impossible_output).unwrap_err(),
+            TensorError::ShapeOverflow {
+                shape: vec![usize::MAX, 1]
+            }
+        );
+    }
+
+    #[test]
+    fn fast_matmul_matches_the_reference_for_nonfinite_values() {
+        let left = Tensor::from_vec(&[1, 2], vec![0.0, 1.0]).unwrap();
+        let columns = COLUMN_BLOCK + 17;
+        let mut values = vec![1.0; 2 * columns];
+        values[0] = f32::INFINITY;
+        values[columns] = f32::NEG_INFINITY;
+        values[columns + 1] = f32::NEG_INFINITY;
+        values[2 * columns - 1] = f32::NAN;
+        let right = Tensor::from_vec(&[2, columns], values).unwrap();
+        let actual = left.matmul(&right).unwrap();
+        let expected = left.matmul_reference(&right).unwrap();
+        for (&actual, &expected) in actual
+            .as_slice()
+            .unwrap()
+            .iter()
+            .zip(expected.as_slice().unwrap())
+        {
+            if expected.is_nan() {
+                assert!(actual.is_nan());
+            } else {
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn reference_multiplies_rectangular_matrices() {
+        let left = Tensor::from_vec(&[2, 3], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+        let right = Tensor::from_vec(&[3, 2], vec![7.0, 8.0, 9.0, 10.0, 11.0, 12.0]).unwrap();
+        let product = left.matmul_reference(&right).unwrap();
+        assert_eq!(product.shape(), &[2, 2]);
+        assert_eq!(product.to_vec(), [58.0, 64.0, 139.0, 154.0]);
+    }
+
+    #[test]
+    fn reference_reads_transposed_operands() {
+        let left = Tensor::from_vec(&[3, 2], vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0]).unwrap();
+        let right = Tensor::from_vec(&[2, 3], vec![7.0, 9.0, 11.0, 8.0, 10.0, 12.0]).unwrap();
+        let product = left
+            .transpose(0, 1)
+            .unwrap()
+            .matmul_reference(&right.transpose(0, 1).unwrap())
+            .unwrap();
+        assert_eq!(product.to_vec(), [58.0, 64.0, 139.0, 154.0]);
+    }
+
+    #[test]
+    fn reference_handles_empty_products_and_validates_shapes() {
+        let left = Tensor::zeros(&[2, 0]).unwrap();
+        let right = Tensor::zeros(&[0, 3]).unwrap();
+        let product = left.matmul_reference(&right).unwrap();
+        assert_eq!(product.shape(), &[2, 3]);
+        assert_eq!(product.to_vec(), [0.0; 6]);
+        let empty = Tensor::zeros(&[usize::MAX, 0]).unwrap();
+        assert_eq!(
+            empty
+                .matmul_reference(&Tensor::zeros(&[0, 0]).unwrap())
+                .unwrap()
+                .shape(),
+            &[usize::MAX, 0]
+        );
+        assert!(matches!(
+            empty.matmul_reference(&right),
+            Err(TensorError::ShapeOverflow { .. })
+        ));
+        assert!(matches!(
+            left.matmul_reference(&left),
+            Err(TensorError::MatmulShape { .. })
+        ));
+        assert!(matches!(
+            left.matmul_reference(&Tensor::scalar(1.0)),
+            Err(TensorError::MatmulShape { .. })
+        ));
+    }
+}

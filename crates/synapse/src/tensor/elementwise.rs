@@ -1,0 +1,194 @@
+use super::{Tensor, TensorError, dense_layout, strided_offset};
+use std::iter;
+
+impl Tensor {
+    /// Negates each element.
+    pub fn negate(&self) -> Self {
+        self.unary(|value| -value)
+    }
+
+    /// Computes the natural exponential of each element.
+    pub fn exp(&self) -> Self {
+        self.unary(f32::exp)
+    }
+
+    /// Computes the natural logarithm of each element with IEEE 754 semantics.
+    pub fn ln(&self) -> Self {
+        self.unary(f32::ln)
+    }
+
+    /// Adds elementwise, broadcasting matching or size-one trailing dimensions.
+    pub fn add(&self, right: &Self) -> Result<Self, TensorError> {
+        self.binary(right, |left, right| left + right)
+    }
+
+    /// Subtracts elementwise with trailing-dimension broadcasting.
+    pub fn subtract(&self, right: &Self) -> Result<Self, TensorError> {
+        self.binary(right, |left, right| left - right)
+    }
+
+    /// Multiplies elementwise with trailing-dimension broadcasting.
+    pub fn multiply(&self, right: &Self) -> Result<Self, TensorError> {
+        self.binary(right, |left, right| left * right)
+    }
+
+    /// Divides elementwise with trailing-dimension broadcasting and IEEE 754 arithmetic.
+    pub fn divide(&self, right: &Self) -> Result<Self, TensorError> {
+        self.binary(right, |left, right| left / right)
+    }
+
+    fn unary(&self, op: impl Fn(f32) -> f32) -> Self {
+        let data = self.values().map(op).collect();
+        Self::from_vec(&self.shape, data).expect("an elementwise map preserves the shape")
+    }
+
+    fn binary(&self, right: &Self, op: impl Fn(f32, f32) -> f32) -> Result<Self, TensorError> {
+        if self.shape == right.shape {
+            let data = self
+                .values()
+                .zip(right.values())
+                .map(|(left, right)| op(left, right))
+                .collect();
+            return Self::from_vec(&self.shape, data);
+        }
+
+        let rank = self.rank().max(right.rank());
+        let mut shape = vec![0; rank];
+        let mut left_strides = vec![0; rank];
+        let mut right_strides = vec![0; rank];
+        for (axis, ((left_size, left_stride), (right_size, right_stride))) in (0..rank)
+            .rev()
+            .zip(self.trailing_dimensions().zip(right.trailing_dimensions()))
+        {
+            shape[axis] = match (left_size, right_size) {
+                (left, right) if left == right => left,
+                (1, right) => right,
+                (left, 1) => left,
+                _ => {
+                    return Err(TensorError::BroadcastShape {
+                        left: self.shape.clone(),
+                        right: right.shape.clone(),
+                    });
+                }
+            };
+            if left_size != 1 {
+                left_strides[axis] = left_stride;
+            }
+            if right_size != 1 {
+                right_strides[axis] = right_stride;
+            }
+        }
+
+        let (strides, len) = dense_layout(&shape)?;
+        let data = (0..len)
+            .map(|linear| {
+                let left = self.data[strided_offset(&shape, &left_strides, linear)];
+                let right = right.data[strided_offset(&shape, &right_strides, linear)];
+                op(left, right)
+            })
+            .collect();
+        Ok(Self::from_dense_parts(&shape, strides, data))
+    }
+
+    fn trailing_dimensions(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.shape
+            .iter()
+            .copied()
+            .zip(self.strides.iter().copied())
+            .rev()
+            .chain(iter::repeat((1, 0)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_unary_arithmetic_in_logical_order() {
+        let view = Tensor::from_vec(&[2, 2], vec![0.0, 1.0, 2.0, 3.0])
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap();
+        assert_eq!(view.negate().to_vec(), [-0.0, -2.0, -1.0, -3.0]);
+        assert_eq!(view.negate().shape(), &[2, 2]);
+        assert!(view.negate().is_contiguous());
+        for (value, expected) in view.exp().ln().to_vec().iter().zip(view.to_vec()) {
+            assert!((value - expected).abs() <= 2.0 * f32::EPSILON);
+        }
+        assert_eq!(
+            Tensor::scalar(0.0).ln().get(&[]).unwrap(),
+            f32::NEG_INFINITY
+        );
+        assert!(Tensor::scalar(-1.0).ln().get(&[]).unwrap().is_nan());
+        assert!(Tensor::zeros(&[0, 2]).unwrap().exp().is_empty());
+    }
+
+    #[test]
+    fn computes_binary_arithmetic_for_equal_shapes() {
+        let left = Tensor::from_vec(&[2], vec![8.0, -6.0]).unwrap();
+        let right = Tensor::from_vec(&[2], vec![2.0, 3.0]).unwrap();
+        assert_eq!(left.add(&right).unwrap().to_vec(), [10.0, -3.0]);
+        assert_eq!(left.subtract(&right).unwrap().to_vec(), [6.0, -9.0]);
+        assert_eq!(left.multiply(&right).unwrap().to_vec(), [16.0, -18.0]);
+        assert_eq!(left.divide(&right).unwrap().to_vec(), [4.0, -2.0]);
+        assert!(
+            Tensor::scalar(0.0)
+                .divide(&Tensor::scalar(0.0))
+                .unwrap()
+                .get(&[])
+                .unwrap()
+                .is_nan()
+        );
+    }
+
+    #[test]
+    fn broadcasts_both_operands_across_trailing_and_missing_axes() {
+        let left = Tensor::from_vec(&[2, 1, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let right = Tensor::from_vec(&[3, 1], vec![10.0, 20.0, 30.0]).unwrap();
+        let result = left.add(&right).unwrap();
+        assert_eq!(result.shape(), &[2, 3, 2]);
+        assert_eq!(
+            result.to_vec(),
+            [
+                11.0, 12.0, 21.0, 22.0, 31.0, 32.0, 13.0, 14.0, 23.0, 24.0, 33.0, 34.0
+            ]
+        );
+    }
+
+    #[test]
+    fn broadcasts_scalars_and_transposed_views_in_operand_order() {
+        let view = Tensor::from_vec(&[2, 3], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap();
+        let row = Tensor::from_vec(&[2], vec![10.0, 20.0]).unwrap();
+        assert_eq!(
+            row.subtract(&view).unwrap().to_vec(),
+            [9.0, 16.0, 8.0, 15.0, 7.0, 14.0]
+        );
+        assert_eq!(
+            view.multiply(&Tensor::scalar(2.0)).unwrap().to_vec(),
+            [2.0, 8.0, 4.0, 10.0, 6.0, 12.0]
+        );
+        assert_eq!(
+            view.add(&view).unwrap().to_vec(),
+            [2.0, 8.0, 4.0, 10.0, 6.0, 12.0]
+        );
+    }
+
+    #[test]
+    fn handles_empty_broadcasts_and_rejects_incompatible_shapes() {
+        let empty = Tensor::zeros(&[2, 0, 3]).unwrap();
+        let compatible = Tensor::ones(&[1, 3]).unwrap();
+        assert_eq!(compatible.add(&empty).unwrap().shape(), &[2, 0, 3]);
+        let incompatible = Tensor::ones(&[2, 3]).unwrap();
+        assert_eq!(
+            empty.add(&incompatible).unwrap_err(),
+            TensorError::BroadcastShape {
+                left: vec![2, 0, 3],
+                right: vec![2, 3]
+            }
+        );
+    }
+}
