@@ -26,7 +26,11 @@ impl Tensor {
 
     /// Adds elementwise, broadcasting matching or size-one trailing dimensions.
     pub fn add(&self, right: &Self) -> Result<Self, TensorError> {
-        self.binary(right, |left, right| left + right)
+        let output = self.binary(right, |left, right| left + right)?;
+        Ok(output.record([self, right], |_| {
+            let shapes = [self.shape.clone(), right.shape.clone()];
+            move |index, gradient| gradient.sum_to_shape(&shapes[index])
+        }))
     }
 
     /// Subtracts elementwise with trailing-dimension broadcasting.
@@ -105,12 +109,80 @@ impl Tensor {
             .rev()
             .chain(iter::repeat((1, 0)))
     }
+
+    // Reverses trailing-dimension broadcasting into the original input shape.
+    fn sum_to_shape(&self, shape: &[usize]) -> Result<Self, TensorError> {
+        if self.shape == shape {
+            return Ok(self.detach());
+        }
+
+        let (strides, len) = dense_layout(shape)?;
+        let mut data = vec![0.0; len];
+        let mut broadcast_strides = vec![0; self.rank()];
+        let leading = self.rank() - shape.len();
+        for ((&size, &stride), destination) in shape
+            .iter()
+            .zip(&strides)
+            .zip(&mut broadcast_strides[leading..])
+        {
+            if size != 1 {
+                *destination = stride;
+            }
+        }
+        for (linear, value) in self.values().enumerate() {
+            let offset = strided_offset(&self.shape, &broadcast_strides, linear);
+            data[offset] += value;
+        }
+        Ok(Self::from_dense_parts(shape, strides, data))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{GradCheckOptions, gradcheck};
+
+    fn check_broadcast_derivatives(op: fn(&Tensor, &Tensor) -> Result<Tensor, TensorError>) {
+        let left = Tensor::from_vec(&[3, 1, 2], vec![0.25, 0.5, -0.2, 0.75, 0.45, -0.5])
+            .unwrap()
+            .transpose(0, 2)
+            .unwrap();
+        let right = Tensor::from_vec(&[2, 1], vec![1.2, 1.7]).unwrap();
+        gradcheck(
+            &[left, right],
+            |x| Ok(op(&x[0], &x[1])?.exp().sum_tensor()),
+            GradCheckOptions::default(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn checks_broadcast_addition_with_finite_differences() {
+        check_broadcast_derivatives(Tensor::add);
+    }
+
+    #[test]
+    fn backward_sums_an_empty_broadcast_into_a_scalar() {
+        let scalar = Tensor::scalar(2.0).with_grad();
+        let empty = Tensor::zeros(&[2, 0, 3]).unwrap().with_grad();
+        scalar.add(&empty).unwrap().sum_tensor().backward().unwrap();
+        assert_eq!(scalar.grad().unwrap().to_vec(), [0.0]);
+        assert_eq!(empty.grad().unwrap().shape(), &[2, 0, 3]);
+    }
+
+    #[test]
+    fn backward_accumulates_duplicate_edges_and_shared_branches_once_per_pass() {
+        let input = Tensor::scalar(1.5).with_grad();
+        let shared = input.add(&input.clone()).unwrap();
+        let left = shared.add(&input).unwrap();
+        let right = shared.add(&shared).unwrap();
+        let output = left.add(&right).unwrap();
+        for pass in [1.0, 2.0] {
+            output.backward().unwrap();
+            assert_eq!(shared.grad().unwrap().to_vec(), [3.0 * pass]);
+            assert_eq!(input.grad().unwrap().to_vec(), [7.0 * pass]);
+        }
+    }
 
     #[test]
     fn checks_each_unary_derivative_with_finite_differences() {
