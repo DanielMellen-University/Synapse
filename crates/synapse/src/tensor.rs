@@ -1,0 +1,140 @@
+use std::{error::Error, fmt, mem::size_of, sync::Arc};
+
+/// An immutable `f32` tensor with shared storage and a strided layout.
+///
+/// Dimensions follow row-major order in newly created tensors. A rank-zero
+/// tensor is a scalar. A tensor with any zero-length dimension is empty.
+#[derive(Clone, Debug)]
+pub struct Tensor {
+    data: Arc<Vec<f32>>,
+    shape: Vec<usize>,
+    strides: Vec<usize>,
+}
+
+/// A shape, layout, or index error from a tensor operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TensorError {
+    /// The shape exceeds the capacity of a single `f32` allocation.
+    ShapeOverflow { shape: Vec<usize> },
+    /// The input buffer length differs from the shape's element count.
+    DataLength { expected: usize, actual: usize },
+}
+
+impl fmt::Display for TensorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ShapeOverflow { shape } => write!(f, "tensor shape {shape:?} is too large"),
+            Self::DataLength { expected, actual } => {
+                write!(f, "expected {expected} elements, got {actual}")
+            }
+        }
+    }
+}
+
+impl Error for TensorError {}
+
+impl Tensor {
+    /// Takes ownership of a buffer in row-major order.
+    pub fn from_vec(shape: &[usize], data: Vec<f32>) -> Result<Self, TensorError> {
+        let (strides, len) = dense_layout(shape)?;
+        if data.len() != len {
+            return Err(TensorError::DataLength {
+                expected: len,
+                actual: data.len(),
+            });
+        }
+        Ok(Self {
+            data: Arc::new(data),
+            shape: shape.to_vec(),
+            strides,
+        })
+    }
+
+    /// Returns the size of each dimension in axis order.
+    pub fn shape(&self) -> &[usize] {
+        &self.shape
+    }
+
+    /// Returns the stride of each dimension in elements. Empty tensors have zero strides.
+    pub fn strides(&self) -> &[usize] {
+        &self.strides
+    }
+
+    /// Returns the number of dimensions.
+    pub fn rank(&self) -> usize {
+        self.shape.len()
+    }
+
+    /// Returns the number of elements.
+    pub fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Returns whether the tensor has zero elements.
+    pub fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+}
+
+fn dense_layout(shape: &[usize]) -> Result<(Vec<usize>, usize), TensorError> {
+    let mut strides = vec![0; shape.len()];
+    if shape.contains(&0) {
+        return Ok((strides, 0));
+    }
+
+    let overflow = || TensorError::ShapeOverflow {
+        shape: shape.to_vec(),
+    };
+    let mut len = 1usize;
+    for (stride, &size) in strides.iter_mut().zip(shape).rev() {
+        *stride = len;
+        len = len.checked_mul(size).ok_or_else(overflow)?;
+    }
+    if len > isize::MAX as usize / size_of::<f32>() {
+        return Err(overflow());
+    }
+    Ok((strides, len))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stores_dense_shape_and_strides() {
+        let tensor = Tensor::from_vec(&[2, 3, 4], vec![0.0; 24]).unwrap();
+        assert_eq!(tensor.shape(), &[2, 3, 4]);
+        assert_eq!(tensor.strides(), &[12, 4, 1]);
+        assert_eq!(tensor.rank(), 3);
+        assert_eq!(tensor.len(), 24);
+    }
+
+    #[test]
+    fn distinguishes_scalar_and_empty_shapes() {
+        let scalar = Tensor::from_vec(&[], vec![3.0]).unwrap();
+        assert_eq!(scalar.rank(), 0);
+        assert_eq!(scalar.len(), 1);
+        let empty = Tensor::from_vec(&[0, usize::MAX, usize::MAX], vec![]).unwrap();
+        assert_eq!(empty.strides(), &[0, 0, 0]);
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn rejects_mismatched_lengths_and_overflowing_shapes() {
+        assert_eq!(
+            Tensor::from_vec(&[2, 2], vec![0.0; 3]).unwrap_err(),
+            TensorError::DataLength {
+                expected: 4,
+                actual: 3
+            }
+        );
+        for shape in [&[usize::MAX, 2][..], &[isize::MAX as usize]] {
+            assert_eq!(
+                Tensor::from_vec(shape, vec![]).unwrap_err(),
+                TensorError::ShapeOverflow {
+                    shape: shape.to_vec()
+                }
+            );
+        }
+    }
+}
