@@ -1,4 +1,5 @@
-use crate::Tensor;
+use super::require_shape;
+use crate::{Tensor, TensorError};
 
 /// A trainable tensor whose gradient accumulates on a leaf.
 #[derive(Debug)]
@@ -28,6 +29,15 @@ impl Parameter {
     /// Clears the accumulated gradient before the next backward pass.
     pub fn zero_grad(&self) {
         self.tensor.zero_grad();
+    }
+
+    /// Replaces the value with a fresh leaf of the same shape.
+    /// Subsequent forwards start with no accumulated gradient for this parameter.
+    /// Graphs built before replacement still point to the previous leaf.
+    pub fn replace(&mut self, tensor: Tensor) -> Result<(), TensorError> {
+        require_shape(&tensor, self.tensor.shape())?;
+        self.tensor = tensor.detach().with_grad();
+        Ok(())
     }
 }
 
@@ -61,5 +71,32 @@ mod tests {
         assert_eq!(parameter.grad().unwrap().to_vec(), [1.0]);
         assert!(source.grad().is_none());
         assert!(computed.grad().is_none());
+    }
+
+    #[test]
+    fn replaces_values_without_changing_previous_graphs_or_inheriting_gradients() {
+        let mut parameter = Parameter::new(Tensor::scalar(2.0));
+        let previous = parameter.tensor().clone();
+        let original_graph = previous.multiply(&previous).unwrap();
+        original_graph.backward().unwrap();
+        assert_eq!(
+            parameter.replace(Tensor::zeros(&[1]).unwrap()),
+            Err(TensorError::ShapeMismatch {
+                expected: vec![],
+                actual: vec![1],
+            })
+        );
+        assert_eq!(parameter.grad().unwrap().to_vec(), [4.0]);
+        let replacement = Tensor::scalar(3.0).with_grad();
+        replacement.backward().unwrap();
+        parameter.replace(replacement.clone()).unwrap();
+        assert_eq!(parameter.tensor().to_vec(), [3.0]);
+        assert!(parameter.grad().is_none());
+        original_graph.backward().unwrap();
+        assert_eq!(previous.grad().unwrap().to_vec(), [8.0]);
+        assert!(parameter.grad().is_none());
+        parameter.tensor().negate().backward().unwrap();
+        assert_eq!(parameter.grad().unwrap().to_vec(), [-1.0]);
+        assert_eq!(replacement.grad().unwrap().to_vec(), [1.0]);
     }
 }

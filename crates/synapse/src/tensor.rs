@@ -29,6 +29,11 @@ pub enum TensorError {
     ShapeOverflow { shape: Vec<usize> },
     /// The input buffer length differs from the shape's element count.
     DataLength { expected: usize, actual: usize },
+    /// A tensor has a different shape from the required shape.
+    ShapeMismatch {
+        expected: Vec<usize>,
+        actual: Vec<usize>,
+    },
     /// An index has the wrong rank or a component is out of bounds.
     InvalidIndex {
         index: Vec<usize>,
@@ -67,6 +72,9 @@ impl fmt::Display for TensorError {
             Self::ShapeOverflow { shape } => write!(f, "tensor shape {shape:?} is too large"),
             Self::DataLength { expected, actual } => {
                 write!(f, "expected {expected} elements, got {actual}")
+            }
+            Self::ShapeMismatch { expected, actual } => {
+                write!(f, "expected shape {expected:?}, got {actual:?}")
             }
             Self::InvalidIndex { index, shape } => {
                 write!(f, "index {index:?} is invalid for shape {shape:?}")
