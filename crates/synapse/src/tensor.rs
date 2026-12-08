@@ -1,10 +1,11 @@
 use std::{error::Error, fmt, mem::size_of, sync::Arc};
 
+mod autograd;
 mod elementwise;
 mod matmul;
 mod reduction;
 
-/// An immutable `f32` tensor with shared storage and a strided layout.
+/// An `f32` tensor with immutable shared values and a strided layout.
 ///
 /// Dimensions follow row-major order in newly created tensors. A rank-zero
 /// tensor is a scalar. A tensor with any zero-length dimension is empty.
@@ -13,6 +14,7 @@ pub struct Tensor {
     data: Arc<Vec<f32>>,
     shape: Vec<usize>,
     strides: Vec<usize>,
+    node: Option<Arc<autograd::Node>>,
 }
 
 /// A shape, layout, or index error from a tensor operation.
@@ -116,6 +118,7 @@ impl Tensor {
             data: Arc::new(data),
             shape: shape.to_vec(),
             strides,
+            node: None,
         }
     }
 
@@ -205,6 +208,7 @@ impl Tensor {
             data: Arc::clone(&self.data),
             shape: shape.to_vec(),
             strides,
+            node: None,
         })
     }
 
@@ -212,7 +216,7 @@ impl Tensor {
     pub fn transpose(&self, first_axis: usize, second_axis: usize) -> Result<Self, TensorError> {
         self.axis_size(first_axis)?;
         self.axis_size(second_axis)?;
-        let mut view = self.clone();
+        let mut view = self.detach();
         view.shape.swap(first_axis, second_axis);
         view.strides.swap(first_axis, second_axis);
         Ok(view)
