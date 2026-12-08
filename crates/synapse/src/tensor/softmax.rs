@@ -1,6 +1,12 @@
 use super::{Tensor, TensorError, dense_layout, strided_offset};
 
 impl Tensor {
+    /// Computes probabilities that sum to one along an axis.
+    /// Returns an error if the axis has length zero.
+    pub fn softmax(&self, axis: usize) -> Result<Self, TensorError> {
+        Ok(self.log_softmax(axis)?.exp())
+    }
+
     /// Computes log probabilities along an axis using shifted logits.
     /// Returns an error if the axis has length zero.
     pub fn log_softmax(&self, axis: usize) -> Result<Self, TensorError> {
@@ -122,5 +128,28 @@ mod tests {
             input.log_softmax(3).unwrap_err(),
             TensorError::InvalidAxis { axis: 3, rank: 3 }
         );
+    }
+
+    #[test]
+    fn softmax_normalizes_large_logits_on_each_axis() {
+        let input = Tensor::from_vec(&[2, 2], vec![1000.0, 1001.0, -1001.0, -1000.0]).unwrap();
+        assert_eq!(input.softmax(0).unwrap().to_vec(), [1.0, 1.0, 0.0, 0.0]);
+        let output = input.softmax(1).unwrap();
+        for value in output.sum_axis(1).unwrap().to_vec() {
+            assert!((value - 1.0).abs() < 1e-6);
+        }
+        assert!((output.get(&[1, 1]).unwrap() - 1.0 / (1.0 + (-1.0f32).exp())).abs() < 1e-6);
+    }
+
+    #[test]
+    fn softmax_checks_backward_with_finite_differences() {
+        let input = Tensor::from_vec(&[2, 2], vec![0.2, -0.4, 0.3, 0.8]).unwrap();
+        let weights = Tensor::from_vec(&[2, 2], vec![0.9, -0.1, 0.3, 0.2]).unwrap();
+        gradcheck(
+            &[input],
+            |x| Ok(x[0].softmax(0)?.multiply(&weights)?.sum_tensor()),
+            GradCheckOptions::default(),
+        )
+        .unwrap();
     }
 }
