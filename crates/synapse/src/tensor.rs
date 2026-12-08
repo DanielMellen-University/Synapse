@@ -2,10 +2,12 @@ use std::{error::Error, fmt, mem::size_of, sync::Arc};
 
 mod autograd;
 mod elementwise;
+mod gradcheck;
 mod matmul;
 mod reduction;
 
 pub use autograd::no_grad;
+pub use gradcheck::{GradCheckError, GradCheckOptions, gradcheck};
 
 /// An `f32` tensor with immutable shared values and a strided layout.
 ///

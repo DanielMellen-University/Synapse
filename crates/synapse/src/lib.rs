@@ -2,4 +2,4 @@
 
 mod tensor;
 
-pub use tensor::{Tensor, TensorError, no_grad};
+pub use tensor::{GradCheckError, GradCheckOptions, Tensor, TensorError, gradcheck, no_grad};
