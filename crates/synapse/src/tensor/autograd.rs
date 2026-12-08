@@ -112,6 +112,18 @@ impl Tensor {
         self
     }
 
+    pub(crate) fn into_tracked_leaf(self) -> Self {
+        if self
+            .node
+            .as_ref()
+            .is_some_and(|node| node.operation.is_some())
+        {
+            self.detach().with_grad()
+        } else {
+            self.with_grad()
+        }
+    }
+
     /// Returns whether this tensor participates in gradient tracking.
     pub fn requires_grad(&self) -> bool {
         self.node.is_some()
