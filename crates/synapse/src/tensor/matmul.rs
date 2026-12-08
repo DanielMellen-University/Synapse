@@ -13,7 +13,8 @@ impl Tensor {
     /// Multiplies two rank-two tensors in cache-sized blocks, parallel over output rows.
     /// Selects a supported SIMD kernel at runtime and otherwise uses scalar arithmetic.
     pub fn matmul(&self, right: &Self) -> Result<Self, TensorError> {
-        self.matmul_with_kernel(right, Kernel::detect())
+        let output = self.matmul_with_kernel(right, Kernel::detect())?;
+        Ok(self.record_matmul(right, output))
     }
 
     fn matmul_with_kernel(&self, right: &Self, kernel: Kernel) -> Result<Self, TensorError> {
@@ -57,7 +58,22 @@ impl Tensor {
                 total
             })
             .collect();
-        Ok(Self::from_dense_parts(&shape, strides, data))
+        let output = Self::from_dense_parts(&shape, strides, data);
+        Ok(self.record_matmul(right, output))
+    }
+
+    fn record_matmul(&self, right: &Self, output: Self) -> Self {
+        output.record([self, right], |_| {
+            let left = self.detach();
+            let right = right.detach();
+            move |index, gradient| {
+                if index == 0 {
+                    gradient.matmul(&right.transpose(0, 1)?)
+                } else {
+                    left.transpose(0, 1)?.matmul(gradient)
+                }
+            }
+        })
     }
 
     fn matmul_dimensions(&self, right: &Self) -> Result<[usize; 3], TensorError> {
@@ -112,6 +128,41 @@ fn multiply_row_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{GradCheckOptions, gradcheck};
+
+    #[test]
+    fn checks_both_matrix_product_paths_with_finite_differences() {
+        let left = patterned_matrix(3, 2, 41).transpose(0, 1).unwrap();
+        let right = patterned_matrix(4, 3, 42).transpose(0, 1).unwrap();
+        let weights = patterned_matrix(2, 4, 43);
+        let inputs = [left, right];
+        for op in [Tensor::matmul, Tensor::matmul_reference] {
+            gradcheck(
+                &inputs,
+                |x| Ok(op(&x[0], &x[1])?.multiply(&weights)?.sum_tensor()),
+                GradCheckOptions::default(),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn matmul_backward_handles_zero_rows_depth_and_columns() {
+        for [rows, depth, columns] in [[0, 3, 2], [2, 0, 3], [2, 3, 0], [usize::MAX, 0, 0]] {
+            let left = Tensor::ones(&[rows, depth]).unwrap().with_grad();
+            let right = Tensor::ones(&[depth, columns]).unwrap().with_grad();
+            left.matmul(&right)
+                .unwrap()
+                .sum_tensor()
+                .backward()
+                .unwrap();
+            for input in [&left, &right] {
+                let gradient = input.grad().unwrap();
+                assert_eq!(gradient.shape(), input.shape());
+                assert!(gradient.values().all(|value| value == 0.0));
+            }
+        }
+    }
 
     fn patterned_matrix(rows: usize, columns: usize, mut state: u32) -> Tensor {
         let values = (0..rows * columns)
