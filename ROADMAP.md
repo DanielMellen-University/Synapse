@@ -14,7 +14,7 @@ Done when backward passes through composed tensor operations, including broadcas
 
 Done when linear, embedding, and LayerNorm layers pass fixed forward and gradient checks and can be composed into a trainable network.
 
-## M4. Loss and optimizers
+## M4. Loss and optimizers (done)
 
 Done when numerically stable cross-entropy, SGD, and AdamW pass reference checks and both optimizers reduce loss on a small learning problem.
 
