@@ -2,6 +2,21 @@ use super::{Tensor, TensorError, dense_layout, strided_offset};
 use std::iter;
 
 impl Tensor {
+    /// Negates each element.
+    pub fn negate(&self) -> Self {
+        self.unary(|value| -value)
+    }
+
+    /// Computes the natural exponential of each element.
+    pub fn exp(&self) -> Self {
+        self.unary(f32::exp)
+    }
+
+    /// Computes the natural logarithm of each element with IEEE 754 semantics.
+    pub fn ln(&self) -> Self {
+        self.unary(f32::ln)
+    }
+
     /// Adds elementwise, broadcasting matching or size-one trailing dimensions.
     pub fn add(&self, right: &Self) -> Result<Self, TensorError> {
         self.binary(right, |left, right| left + right)
@@ -20,6 +35,11 @@ impl Tensor {
     /// Divides elementwise with trailing-dimension broadcasting and IEEE 754 arithmetic.
     pub fn divide(&self, right: &Self) -> Result<Self, TensorError> {
         self.binary(right, |left, right| left / right)
+    }
+
+    fn unary(&self, op: impl Fn(f32) -> f32) -> Self {
+        let data = self.values().map(op).collect();
+        Self::from_vec(&self.shape, data).expect("an elementwise map preserves the shape")
     }
 
     fn binary(&self, right: &Self, op: impl Fn(f32, f32) -> f32) -> Result<Self, TensorError> {
@@ -83,6 +103,26 @@ impl Tensor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_unary_arithmetic_in_logical_order() {
+        let view = Tensor::from_vec(&[2, 2], vec![0.0, 1.0, 2.0, 3.0])
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap();
+        assert_eq!(view.negate().to_vec(), [-0.0, -2.0, -1.0, -3.0]);
+        assert_eq!(view.negate().shape(), &[2, 2]);
+        assert!(view.negate().is_contiguous());
+        for (value, expected) in view.exp().ln().to_vec().iter().zip(view.to_vec()) {
+            assert!((value - expected).abs() <= 2.0 * f32::EPSILON);
+        }
+        assert_eq!(
+            Tensor::scalar(0.0).ln().get(&[]).unwrap(),
+            f32::NEG_INFINITY
+        );
+        assert!(Tensor::scalar(-1.0).ln().get(&[]).unwrap().is_nan());
+        assert!(Tensor::zeros(&[0, 2]).unwrap().exp().is_empty());
+    }
 
     #[test]
     fn computes_binary_arithmetic_for_equal_shapes() {
