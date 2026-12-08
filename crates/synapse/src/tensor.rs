@@ -215,6 +215,17 @@ impl Tensor {
         self.is_contiguous().then_some(self.data.as_slice())
     }
 
+    /// Returns a contiguous tensor with the same logical values and shape.
+    /// Shares storage if the input is already contiguous.
+    pub fn contiguous(&self) -> Self {
+        if self.is_contiguous() {
+            return self.clone();
+        }
+        Self::from_vec(&self.shape, self.to_vec())
+            .expect("copying a tensor preserves its valid shape")
+            .record([self], |_| move |_, gradient| Ok(gradient.clone()))
+    }
+
     /// Creates a contiguous view with a different shape and the same element count.
     pub fn reshape(&self, shape: &[usize]) -> Result<Self, TensorError> {
         let (strides, len) = dense_layout(shape)?;
@@ -428,6 +439,28 @@ mod tests {
         assert_eq!(view.as_slice(), None);
         assert_eq!(view.reshape(&[6]).unwrap_err(), TensorError::NonContiguous);
         assert_eq!(view.transpose(0, 1).unwrap().as_slice(), tensor.as_slice());
+    }
+
+    #[test]
+    fn contiguous_copies_a_transpose_and_preserves_its_gradient() {
+        let input = Tensor::zeros(&[2, 3]).unwrap().with_grad();
+        let view = input.transpose(0, 1).unwrap();
+        let output = view.contiguous();
+        assert_eq!(output.shape(), &[3, 2]);
+        assert_eq!(output.strides(), &[2, 1]);
+        assert!(!Arc::ptr_eq(&view.data, &output.data));
+        assert!(Arc::ptr_eq(&output.data, &output.contiguous().data));
+        let seed = Tensor::from_vec(&[3, 2], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+        output.backward_with(&seed).unwrap();
+        assert_eq!(view.grad().unwrap().to_vec(), seed.to_vec());
+        assert_eq!(
+            input.grad().unwrap().to_vec(),
+            [1.0, 3.0, 5.0, 2.0, 4.0, 6.0]
+        );
+        assert_eq!(
+            seed.transpose(0, 1).unwrap().contiguous().to_vec(),
+            [1.0, 3.0, 5.0, 2.0, 4.0, 6.0]
+        );
     }
 
     #[test]
