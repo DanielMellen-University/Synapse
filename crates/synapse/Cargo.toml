@@ -1,0 +1,5 @@
+[package]
+name = "synapse"
+version = "0.1.0"
+edition = "2024"
+description = "A from-scratch neural network training framework for CPUs"
