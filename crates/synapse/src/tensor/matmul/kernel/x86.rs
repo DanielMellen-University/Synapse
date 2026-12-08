@@ -18,8 +18,9 @@ pub(super) unsafe fn accumulate_avx2(
     right_stride: usize,
 ) {
     const LANES: usize = 8;
-    let tail_start = output.len() / LANES * LANES;
-    for (block, values) in output.chunks_exact_mut(LANES).enumerate() {
+    let (blocks, tail) = output.as_chunks_mut::<LANES>();
+    let tail_start = blocks.len() * LANES;
+    for (block, values) in blocks.iter_mut().enumerate() {
         let column = block * LANES;
         // SAFETY: Each output chunk has LANES elements. Checked slices give
         // each RHS load the same width. The loads and store allow unaligned pointers.
@@ -33,13 +34,8 @@ pub(super) unsafe fn accumulate_avx2(
         }
     }
 
-    if tail_start < output.len() {
-        accumulate_scalar(
-            &mut output[tail_start..],
-            left,
-            &right[tail_start..],
-            right_stride,
-        );
+    if !tail.is_empty() {
+        accumulate_scalar(tail, left, &right[tail_start..], right_stride);
     }
 }
 
@@ -51,8 +47,9 @@ pub(super) unsafe fn accumulate_avx512(
     right_stride: usize,
 ) {
     const LANES: usize = 16;
-    let tail_start = output.len() / LANES * LANES;
-    for (block, values) in output.chunks_exact_mut(LANES).enumerate() {
+    let (blocks, tail) = output.as_chunks_mut::<LANES>();
+    let tail_start = blocks.len() * LANES;
+    for (block, values) in blocks.iter_mut().enumerate() {
         let column = block * LANES;
         // SAFETY: Each output chunk has LANES elements. Checked slices give
         // each RHS load the same width. The loads and store allow unaligned pointers.
@@ -66,12 +63,7 @@ pub(super) unsafe fn accumulate_avx512(
         }
     }
 
-    if tail_start < output.len() {
-        accumulate_scalar(
-            &mut output[tail_start..],
-            left,
-            &right[tail_start..],
-            right_stride,
-        );
+    if !tail.is_empty() {
+        accumulate_scalar(tail, left, &right[tail_start..], right_stride);
     }
 }
