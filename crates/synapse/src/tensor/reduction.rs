@@ -136,7 +136,7 @@ fn max_gradient(
     let output_index =
         |index| axis.map_or(0, |_| strided_offset(&input.shape, &maximum_strides, index));
 
-    let mut counts = vec![0; maximum.len()];
+    let mut counts = vec![0usize; maximum.len()];
     for (index, value) in input.values().enumerate() {
         let reduced = output_index(index);
         if value == maximum.data[reduced] {
@@ -292,6 +292,50 @@ mod tests {
         let gradient = input.grad().unwrap().to_vec();
         assert!(gradient[..2].iter().all(|value| value.is_nan()));
         assert_eq!(gradient[2..], [1.0, 0.0]);
+    }
+
+    #[test]
+    fn max_backward_splits_infinite_ties_with_a_strided_seed() {
+        let input = Tensor::from_vec(
+            &[2, 2, 2],
+            vec![
+                f32::INFINITY,
+                1.0,
+                f32::INFINITY,
+                2.0,
+                3.0,
+                f32::NEG_INFINITY,
+                4.0,
+                f32::NEG_INFINITY,
+            ],
+        )
+        .unwrap()
+        .with_grad();
+        let seed = Tensor::from_vec(&[2, 2], vec![2.0, 6.0, 4.0, 8.0])
+            .unwrap()
+            .transpose(0, 1)
+            .unwrap();
+        input.max_axis(1).unwrap().backward_with(&seed).unwrap();
+        assert_eq!(
+            input.grad().unwrap().to_vec(),
+            [1.0, 0.0, 1.0, 4.0, 0.0, 4.0, 6.0, 4.0]
+        );
+    }
+
+    #[test]
+    fn axis_mean_and_max_backward_preserve_empty_unreduced_dimensions() {
+        let empty = Tensor::zeros(&[2, 0, 3]).unwrap().with_grad();
+        empty
+            .mean_axis(2)
+            .unwrap()
+            .max_axis(0)
+            .unwrap()
+            .sum_tensor()
+            .backward()
+            .unwrap();
+        let gradient = empty.grad().unwrap();
+        assert_eq!(gradient.shape(), &[2, 0, 3]);
+        assert!(gradient.is_empty());
     }
 
     #[test]
