@@ -2,6 +2,7 @@ use std::{error::Error, fmt, mem::size_of, sync::Arc};
 
 mod autograd;
 mod elementwise;
+mod gather;
 mod gradcheck;
 mod matmul;
 mod reduction;
@@ -33,6 +34,10 @@ pub enum TensorError {
         index: Vec<usize>,
         shape: Vec<usize>,
     },
+    /// Gathering rows requires a rank-two tensor.
+    GatherShape { shape: Vec<usize> },
+    /// A row index is outside the input tensor.
+    GatherIndex { index: usize, rows: usize },
     /// The requested shape has a different number of elements.
     ReshapeSize { from: Vec<usize>, to: Vec<usize> },
     /// A reshape view requires contiguous row-major storage.
@@ -65,6 +70,12 @@ impl fmt::Display for TensorError {
             }
             Self::InvalidIndex { index, shape } => {
                 write!(f, "index {index:?} is invalid for shape {shape:?}")
+            }
+            Self::GatherShape { shape } => {
+                write!(f, "gathering rows requires a matrix, got shape {shape:?}")
+            }
+            Self::GatherIndex { index, rows } => {
+                write!(f, "row index {index} is out of bounds for {rows} rows")
             }
             Self::ReshapeSize { from, to } => {
                 write!(
