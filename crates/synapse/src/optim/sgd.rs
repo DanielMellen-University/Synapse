@@ -13,6 +13,8 @@ pub struct SgdConfig {
     pub learning_rate: f32,
     /// Momentum in `[0, 1)`. Zero disables the velocity buffer.
     pub momentum: f32,
+    /// A finite, nonnegative L2 penalty added to the gradient before momentum.
+    pub weight_decay: f32,
 }
 
 impl Default for SgdConfig {
@@ -20,6 +22,7 @@ impl Default for SgdConfig {
         Self {
             learning_rate: 0.01,
             momentum: 0.0,
+            weight_decay: 0.0,
         }
     }
 }
@@ -45,6 +48,7 @@ impl Sgd {
     pub fn new(config: SgdConfig) -> Result<Self, OptimizerError> {
         nonnegative("learning rate", config.learning_rate)?;
         unit_interval("momentum", config.momentum)?;
+        nonnegative("weight decay", config.weight_decay)?;
         Ok(Self {
             config,
             state: BTreeMap::new(),
@@ -84,12 +88,25 @@ impl Optimizer for Sgd {
         let SgdConfig {
             learning_rate,
             momentum,
+            weight_decay,
         } = self.config;
         for (name, parameter) in parameters {
             let Some(gradient) = parameter.grad() else {
                 continue;
             };
-            let elements = parameter.tensor().values().zip(gradient.values());
+            let elements =
+                parameter
+                    .tensor()
+                    .values()
+                    .zip(gradient.values())
+                    .map(|(value, grad)| {
+                        let adjusted = if weight_decay == 0.0 {
+                            grad
+                        } else {
+                            grad + weight_decay * value
+                        };
+                        (value, adjusted)
+                    });
             let values = if momentum == 0.0 {
                 elements
                     .map(|(value, grad)| value - learning_rate * grad)
