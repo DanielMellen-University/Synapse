@@ -126,9 +126,60 @@ impl Tensor {
 }
 
 fn row_major_data(tensor: &Tensor) -> Cow<'_, [f32]> {
-    match tensor.as_slice() {
-        Some(values) => Cow::Borrowed(values),
-        None => Cow::Owned(tensor.to_vec()),
+    if let Some(values) = tensor.as_slice() {
+        return Cow::Borrowed(values);
+    }
+
+    // A transpose of dense trailing matrices is common in projections and
+    // their gradients. Copy in tiles so reads and writes both reuse cache lines.
+    if let [.., rows, columns] = tensor.shape()
+        && let [batch_strides @ .., 1, source_stride] = tensor.strides()
+        && rows == source_stride
+        && batch_strides
+            .iter()
+            .zip(&tensor.shape()[..batch_strides.len()])
+            .rev()
+            .scan(rows * columns, |expected, (&stride, &size)| {
+                let matches = size == 1 || stride == *expected;
+                *expected *= size;
+                Some(matches)
+            })
+            .all(|matches| matches)
+    {
+        let mut packed = vec![0.0; tensor.len()];
+        for (target, source) in packed
+            .chunks_exact_mut(rows * columns)
+            .zip(tensor.data.chunks_exact(rows * columns))
+        {
+            pack_transposed_matrix(target, source, *rows, *columns);
+        }
+        Cow::Owned(packed)
+    } else {
+        Cow::Owned(tensor.to_vec())
+    }
+}
+
+fn pack_transposed_matrix(target: &mut [f32], source: &[f32], rows: usize, columns: usize) {
+    const TILE: usize = 32;
+    for column in (0..columns).step_by(TILE) {
+        for row in (0..rows).step_by(TILE) {
+            let row_end = (row + TILE).min(rows);
+            let column_end = (column + TILE).min(columns);
+            for (index, source_row) in source
+                .chunks_exact(rows)
+                .enumerate()
+                .take(column_end)
+                .skip(column)
+            {
+                for (target_row, &value) in target
+                    .chunks_exact_mut(columns)
+                    .skip(row)
+                    .zip(&source_row[row..row_end])
+                {
+                    target_row[index] = value;
+                }
+            }
+        }
     }
 }
 
