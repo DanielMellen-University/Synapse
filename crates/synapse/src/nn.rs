@@ -4,16 +4,24 @@ use crate::{Tensor, TensorError};
 
 pub use crate::tensor::cross_entropy;
 
+mod attention;
 mod embedding;
+mod gpt;
 mod init;
 mod layer_norm;
 mod linear;
 mod parameter;
+mod sampling;
+mod transformer;
 
+pub use attention::CausalSelfAttention;
 pub use embedding::Embedding;
+pub use gpt::{Gpt, GptConfig};
 pub use layer_norm::LayerNorm;
 pub use linear::Linear;
 pub use parameter::Parameter;
+pub use sampling::Sampling;
+pub use transformer::TransformerBlock;
 
 /// A differentiable forward pass with registered trainable parameters.
 ///
@@ -55,6 +63,15 @@ pub trait Module<Input: ?Sized = Tensor> {
             parameter.zero_grad();
         }
     }
+}
+
+fn prefix_parameters<P>(
+    prefix: &str,
+    parameters: Vec<(String, P)>,
+) -> impl Iterator<Item = (String, P)> {
+    parameters
+        .into_iter()
+        .map(move |(name, parameter)| (format!("{prefix}.{name}"), parameter))
 }
 
 fn require_shape(tensor: &Tensor, expected: &[usize]) -> Result<(), TensorError> {

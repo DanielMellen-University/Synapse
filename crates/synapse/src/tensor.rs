@@ -5,6 +5,8 @@ mod cross_entropy;
 mod elementwise;
 mod gather;
 mod gradcheck;
+mod heads;
+mod mask;
 mod matmul;
 mod reduction;
 mod softmax;
@@ -47,6 +49,22 @@ pub enum TensorError {
     FeatureShape { features: usize, shape: Vec<usize> },
     /// LayerNorm epsilon must be finite and positive.
     InvalidEpsilon,
+    /// The operation requires a specific rank.
+    Rank { expected: usize, actual: usize },
+    /// The model width must be a nonzero multiple of the nonzero head count.
+    HeadCount { features: usize, heads: usize },
+    /// The model configuration has an invalid dimension.
+    InvalidGptConfig { message: &'static str },
+    /// A sequence exceeds the configured context length.
+    ContextLength { length: usize, max: usize },
+    /// Generation requires at least one prompt token.
+    EmptyPrompt,
+    /// A sampling logit must be finite.
+    NonFiniteLogit { token: usize },
+    /// Sampling temperature must be finite and positive.
+    InvalidTemperature,
+    /// Top-k must select at least one token and fit in the vocabulary.
+    InvalidTopK { top_k: usize, vocab_size: usize },
     /// An index has the wrong rank or a component is out of bounds.
     InvalidIndex {
         index: Vec<usize>,
@@ -66,6 +84,10 @@ pub enum TensorError {
     BroadcastShape { left: Vec<usize>, right: Vec<usize> },
     /// Matrix multiplication requires two rank-two tensors with matching inner dimensions.
     MatmulShape { left: Vec<usize>, right: Vec<usize> },
+    /// Batched matrix multiplication requires matching batch and inner dimensions.
+    BatchedMatmulShape { left: Vec<usize>, right: Vec<usize> },
+    /// A causal mask needs trailing query and key axes.
+    CausalMaskShape { shape: Vec<usize> },
     /// Mean and maximum require at least one element on the reduced dimension.
     EmptyReduction,
     /// Cross-entropy requires a nonempty last dimension of classes.
@@ -112,6 +134,23 @@ impl fmt::Display for TensorError {
                 )
             }
             Self::InvalidEpsilon => f.write_str("epsilon must be finite and positive"),
+            Self::Rank { expected, actual } => write!(f, "expected rank {expected}, got {actual}"),
+            Self::HeadCount { features, heads } => write!(
+                f,
+                "feature width {features} must be a nonzero multiple of head count {heads}"
+            ),
+            Self::InvalidGptConfig { message } => write!(f, "invalid GPT configuration: {message}"),
+            Self::ContextLength { length, max } => {
+                write!(f, "sequence length {length} exceeds context length {max}")
+            }
+            Self::EmptyPrompt => f.write_str("generation requires at least one prompt token"),
+            Self::NonFiniteLogit { token } => write!(f, "logit for token {token} is not finite"),
+            Self::InvalidTemperature => {
+                f.write_str("sampling temperature must be finite and positive")
+            }
+            Self::InvalidTopK { top_k, vocab_size } => {
+                write!(f, "top-k {top_k} is outside 1..={vocab_size}")
+            }
             Self::InvalidIndex { index, shape } => {
                 write!(f, "index {index:?} is invalid for shape {shape:?}")
             }
@@ -138,6 +177,16 @@ impl fmt::Display for TensorError {
                 write!(
                     f,
                     "cannot multiply matrices with shapes {left:?} and {right:?}"
+                )
+            }
+            Self::BatchedMatmulShape { left, right } => write!(
+                f,
+                "cannot multiply batches of matrices with shapes {left:?} and {right:?}"
+            ),
+            Self::CausalMaskShape { shape } => {
+                write!(
+                    f,
+                    "expected query and key axes for causal mask, got shape {shape:?}"
                 )
             }
             Self::EmptyReduction => f.write_str("reduction requires at least one element"),

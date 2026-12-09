@@ -36,24 +36,35 @@ impl Linear {
             bias: bias.map(Parameter::new),
         })
     }
-}
 
-impl Module for Linear {
-    fn forward(&self, input: &Tensor) -> Result<Tensor, TensorError> {
-        let weight = self.weight.tensor();
+    pub(super) fn project(
+        input: &Tensor,
+        weight: &Tensor,
+        bias: Option<&Tensor>,
+    ) -> Result<Tensor, TensorError> {
         let out_features = weight.shape()[0];
         let in_features = weight.shape()[1];
         let axis = feature_axis(input, in_features)?;
         let rows = input.len() / in_features;
         let input_rows = input.contiguous().reshape(&[rows, in_features])?;
         let projected = input_rows.matmul(&weight.transpose(0, 1)?)?;
-        let projected = match &self.bias {
-            Some(bias) => projected.add(bias.tensor())?,
+        let projected = match bias {
+            Some(bias) => projected.add(bias)?,
             None => projected,
         };
         let mut shape = input.shape().to_vec();
         shape[axis] = out_features;
         projected.reshape(&shape)
+    }
+}
+
+impl Module for Linear {
+    fn forward(&self, input: &Tensor) -> Result<Tensor, TensorError> {
+        Self::project(
+            input,
+            self.weight.tensor(),
+            self.bias.as_ref().map(Parameter::tensor),
+        )
     }
 
     fn named_parameters(&self) -> Vec<(String, &Parameter)> {

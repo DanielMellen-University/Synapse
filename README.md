@@ -121,9 +121,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## GPT
+
+`Gpt` uses learned token and position embeddings, pre-LayerNorm blocks with multi-head causal self-attention and GELU, and a final LayerNorm. Set `tie_embeddings` to reuse the token embedding weights for the LM head. `forward` returns raw logits shaped `[sequence, vocab_size]`. `forward_batch` accepts row-major token IDs and returns `[batch, sequence, vocab_size]`.
+
+`generate_greedy` selects the highest logit. `generate` also supports seeded temperature and top-k sampling. Both return the new token IDs and enforce the configured context length. The KV cache is deferred. Generation recomputes the prefix without recording gradients.
+
+Synapse stores projection weights as `[out_features, in_features]` and embeddings as `[vocab_size, d_model]`. Neuron reads these rows with GGUF dimensions listed in the reverse order. M8 will add export and Neuron support for this GPT's learned positions, LayerNorm and GELU.
+
+```rust
+use synapse::nn::{Gpt, GptConfig, Module, Sampling, cross_entropy};
+
+fn main() -> Result<(), synapse::TensorError> {
+    let model = Gpt::new(
+        GptConfig {
+            vocab_size: 8,
+            context_length: 8,
+            d_model: 4,
+            heads: 2,
+            layers: 1,
+            mlp_ratio: 2,
+            tie_embeddings: true,
+        },
+        7,
+    )?;
+    let logits = model.forward(&[1, 2, 1])?;
+    assert_eq!(logits.shape(), &[3, 8]);
+    cross_entropy(&logits, &[2, 1, 3], None)?.backward()?;
+
+    let sampler = Sampling::Temperature {
+        temperature: 0.8,
+        top_k: Some(4),
+    };
+    let continuation = model.generate(&[1, 2], 3, sampler, 17)?;
+    assert_eq!(continuation.len(), 3);
+    Ok(())
+}
+```
+
 ## Testing
 
-CI checks formatting, runs Clippy with warnings denied, and runs the tests on stable Rust. Matmul tests compare the blocked scalar and available SIMD paths with the reference on dense and transposed inputs, partial tiles, and empty dimensions. The `gradcheck` utility compares autograd with central finite differences for tensor operations, layers, and cross-entropy. Tests check SGD and AdamW against hand-computed updates and train a fixed-seed classifier with both optimizers.
+CI checks formatting, runs Clippy with warnings denied, and runs the tests on stable Rust. Matmul tests compare the blocked scalar and available SIMD paths with the reference on dense and transposed inputs, partial tiles, and empty dimensions. The `gradcheck` utility compares autograd with central finite differences for tensor operations, layers, and cross-entropy. Tests check SGD and AdamW against hand-computed updates and train a fixed-seed classifier with both optimizers. GPT tests check fixed logits and gradients, causality, finite differences for every parameter in a tiny model, and memorization of a short sequence.
 
 ```sh
 cargo +stable fmt --all -- --check
