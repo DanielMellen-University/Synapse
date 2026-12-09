@@ -32,6 +32,26 @@ impl CausalSelfAttention {
             output: projection()?,
         })
     }
+
+    fn attend(
+        &self,
+        query: &Tensor,
+        key: &Tensor,
+        value: &Tensor,
+        first_query: usize,
+    ) -> Result<Tensor, TensorError> {
+        let scale = ((self.d_model / self.heads) as f32).sqrt().recip();
+        let scores = query
+            .batched_matmul(&key.transpose(2, 3)?)?
+            .multiply(&Tensor::scalar(scale))?;
+        let weights = if query.shape()[2] == 0 {
+            scores
+        } else {
+            scores.causal_mask_from(first_query)?.softmax(3)?
+        };
+        self.output
+            .forward(&weights.batched_matmul(value)?.merge_heads()?)
+    }
 }
 
 impl Module for CausalSelfAttention {
@@ -46,17 +66,7 @@ impl Module for CausalSelfAttention {
         let query = self.query.forward(input)?.split_heads(self.heads)?;
         let key = self.key.forward(input)?.split_heads(self.heads)?;
         let value = self.value.forward(input)?.split_heads(self.heads)?;
-        let scale = ((self.d_model / self.heads) as f32).sqrt().recip();
-        let scores = query
-            .batched_matmul(&key.transpose(2, 3)?)?
-            .multiply(&Tensor::scalar(scale))?;
-        let weights = if input.shape()[1] == 0 {
-            scores
-        } else {
-            scores.causal_mask()?.softmax(3)?
-        };
-        self.output
-            .forward(&weights.batched_matmul(&value)?.merge_heads()?)
+        self.attend(&query, &key, &value, 0)
     }
 
     fn named_parameters(&self) -> Vec<(String, &Parameter)> {
