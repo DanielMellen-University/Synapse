@@ -4,16 +4,17 @@ use synapse::{
     data::{ByteTokenizer, TextDataset},
     nn::{Gpt, GptConfig},
     optim::{AdamWConfig, WarmupCosine},
-    train::{TrainConfig, Trainer},
+    train::{Checkpoint, TrainConfig, Trainer},
 };
 
 const HELP: &str = "Usage
   synapse train <corpus> <checkpoint> [--steps N] [--eval-every N]
-                [--seed N] [--batch-size N] [--accumulation N]
+                [--seed N] [--batch-size N] [--accumulation N] [--resume]
 
 Train a byte-level GPT on a text file. The last tenth of the file is held out.
 Defaults are 32 steps, validation every 8 steps, seed 47, batch size 2, and
-one batch per update.
+one batch per update. With --resume, --steps is the total number of updates
+and training settings are taken from the checkpoint.
 ";
 
 const MODEL: GptConfig = GptConfig {
@@ -36,6 +37,7 @@ struct TrainArgs {
     seed: Option<u64>,
     batch_size: Option<usize>,
     accumulation: Option<usize>,
+    resume: bool,
 }
 
 impl TrainArgs {
@@ -48,6 +50,7 @@ impl TrainArgs {
             seed: None,
             batch_size: None,
             accumulation: None,
+            resume: false,
         };
         while let Some(flag) = args.next() {
             match flag.to_str() {
@@ -57,6 +60,7 @@ impl TrainArgs {
                 Some("--batch-size") => {
                     options.batch_size = Some(number(args.next(), "--batch-size")?)
                 }
+                Some("--resume") => options.resume = true,
                 Some("--accumulation") => {
                     options.accumulation = Some(number(args.next(), "--accumulation")?)
                 }
@@ -66,10 +70,22 @@ impl TrainArgs {
         if options.eval_every == 0 {
             return Err(invalid("--eval-every must be positive"));
         }
+        if options.resume
+            && (options.seed.is_some()
+                || options.batch_size.is_some()
+                || options.accumulation.is_some())
+        {
+            return Err(invalid(
+                "--resume restores the seed state, batch size, and accumulation count",
+            ));
+        }
         Ok(options)
     }
 
     fn trainer<'a>(&self, dataset: &'a TextDataset) -> Result<Trainer<'a>, Box<dyn Error>> {
+        if self.resume {
+            return Ok(load_checkpoint(&self.checkpoint)?.resume(dataset)?);
+        }
         let seed = self.seed.unwrap_or(47);
         Ok(Trainer::new(
             dataset,
@@ -111,6 +127,13 @@ fn train(args: TrainArgs) -> Result<(), Box<dyn Error>> {
     let dataset = TextDataset::from_file(&args.corpus)
         .map_err(|error| format!("could not load {}: {error}", args.corpus.display()))?;
     let mut trainer = args.trainer(&dataset)?;
+    if args.steps < trainer.completed_steps() {
+        return Err(invalid(format!(
+            "--steps must be at least the checkpoint step ({})",
+            trainer.completed_steps()
+        ))
+        .into());
+    }
     println!("parameters={}", trainer.model().config().parameter_count()?);
     log_validation(&trainer)?;
     while trainer.completed_steps() < args.steps {
@@ -128,6 +151,11 @@ fn train(args: TrainArgs) -> Result<(), Box<dyn Error>> {
         .map_err(|error| format!("could not save {}: {error}", args.checkpoint.display()))?;
     println!("saved checkpoint {}", args.checkpoint.display());
     Ok(())
+}
+
+fn load_checkpoint(path: &std::path::Path) -> Result<Checkpoint, Box<dyn Error>> {
+    Checkpoint::load(path)
+        .map_err(|error| format!("could not load {}: {error}", path.display()).into())
 }
 
 fn log_validation(trainer: &Trainer<'_>) -> Result<(), Box<dyn Error>> {
