@@ -77,6 +77,7 @@ fn generation_status(error: &GenerateError) -> (Status, &'static str) {
         }
         GenerateError::TokenLimit { .. } => (Status::PayloadTooLarge, "token_limit"),
         GenerateError::Invalid(_) => (Status::BadRequest, "invalid_request"),
+        GenerateError::Timeout => (Status::RequestTimeout, "generation_timeout"),
         GenerateError::QueueFull => (Status::ServiceUnavailable, "queue_full"),
         GenerateError::Stopped => (Status::ServiceUnavailable, "worker_stopped"),
         GenerateError::Inference(_) => (Status::InternalServerError, "inference_failed"),

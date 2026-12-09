@@ -4,8 +4,9 @@ use std::{
     error::Error,
     fmt, io,
     num::NonZeroUsize,
-    sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError},
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 use synapse::{
@@ -26,6 +27,7 @@ pub enum GenerateError {
     Inference(TensorError),
     TokenLimit { max: usize },
     QueueFull,
+    Timeout,
     Stopped,
 }
 
@@ -34,6 +36,7 @@ impl fmt::Display for GenerateError {
         match self {
             Self::Invalid(error) | Self::Inference(error) => error.fmt(f),
             Self::TokenLimit { max } => write!(f, "max_tokens exceeds the server limit of {max}"),
+            Self::Timeout => f.write_str("generation deadline exceeded"),
             Self::QueueFull => f.write_str("generation queue is full"),
             Self::Stopped => f.write_str("generation worker stopped"),
         }
@@ -48,6 +51,7 @@ pub struct EngineLimits {
     pub batch_size: NonZeroUsize,
     pub queue_size: NonZeroUsize,
     pub max_tokens: usize,
+    pub timeout: Duration,
 }
 
 impl Default for EngineLimits {
@@ -56,6 +60,7 @@ impl Default for EngineLimits {
             batch_size: NonZeroUsize::new(4).unwrap(),
             queue_size: NonZeroUsize::new(32).unwrap(),
             max_tokens: 128,
+            timeout: Duration::from_secs(30),
         }
     }
 }
@@ -66,6 +71,7 @@ pub struct Engine {
     sender: SyncSender<Waiting>,
     config: GptConfig,
     max_tokens: usize,
+    timeout: Duration,
 }
 
 impl Engine {
@@ -110,6 +116,7 @@ impl Engine {
                 sender,
                 config,
                 max_tokens: limits.max_tokens,
+                timeout: limits.timeout,
             },
             worker,
         ))
@@ -127,6 +134,9 @@ impl Engine {
             .map_err(GenerateError::Invalid)?;
         let sampler = TokenSampler::new(request.sampling(), self.config.vocab_size, request.seed)
             .map_err(GenerateError::Invalid)?;
+        let deadline = Instant::now()
+            .checked_add(self.timeout)
+            .ok_or(GenerateError::Timeout)?;
         let (output, events) = mpsc::channel();
         let remaining = request.max_tokens;
         if remaining != 0 {
@@ -141,13 +151,18 @@ impl Engine {
                 TrySendError::Disconnected(_) => GenerateError::Stopped,
             })?;
         }
-        Ok(Ticket { events, remaining })
+        Ok(Ticket {
+            events,
+            remaining,
+            deadline,
+        })
     }
 }
 
 /// Delivers a request's tokens as they are selected by the worker.
 pub struct Ticket {
     events: Receiver<Result<usize, TensorError>>,
+    deadline: Instant,
     remaining: usize,
 }
 
@@ -166,16 +181,23 @@ impl Iterator for Ticket {
         if self.remaining == 0 {
             return None;
         }
-        match self.events.recv() {
+        let outcome = match self.deadline.checked_duration_since(Instant::now()) {
+            Some(remaining) => self.events.recv_timeout(remaining),
+            None => Err(RecvTimeoutError::Timeout),
+        };
+        match outcome {
             Ok(Ok(token)) => {
                 self.remaining -= 1;
                 Some(Ok(token))
             }
-            outcome => {
+            result => {
                 self.remaining = 0;
-                Some(Err(outcome.map_or(GenerateError::Stopped, |event| {
-                    GenerateError::Inference(event.unwrap_err())
-                })))
+                Some(Err(match result {
+                    Ok(Err(error)) => GenerateError::Inference(error),
+                    Err(RecvTimeoutError::Timeout) => GenerateError::Timeout,
+                    Err(RecvTimeoutError::Disconnected) => GenerateError::Stopped,
+                    Ok(Ok(_)) => unreachable!(),
+                }))
             }
         }
     }
@@ -285,8 +307,20 @@ mod tests {
                 remaining,
                 output,
             },
-            Ticket { events, remaining },
+            Ticket {
+                events,
+                remaining,
+                deadline: Instant::now() + Duration::from_secs(2),
+            },
         )
+    }
+
+    #[test]
+    fn a_ticket_cannot_continue_past_its_deadline() {
+        let (_waiting, mut ticket) = job(&[1], 2);
+        ticket.deadline = Instant::now();
+        assert!(matches!(ticket.next(), Some(Err(GenerateError::Timeout))));
+        assert!(ticket.next().is_none());
     }
 
     #[test]
