@@ -43,15 +43,12 @@ impl Checkpoint {
             corpus_fingerprint,
         } = read_header(&mut reader)?;
 
-        // Reject sizes inconsistent with the file before allocating a model.
-        let remaining = file_size.saturating_sub(reader.stream_position()?);
-        let scalar_bytes = if completed_steps == 0 { 4 } else { 20 };
-        if (model_config.parameter_count()? as u64)
-            .checked_mul(scalar_bytes)
-            .is_none_or(|size| size > remaining)
-        {
-            return Err(invalid("checkpoint is too short for its model dimensions").into());
-        }
+        validate_model_size(
+            reader.stream_position()?,
+            file_size,
+            model_config,
+            completed_steps,
+        )?;
 
         let mut model = Gpt::new(model_config, 0)?;
         let mut state = BTreeMap::new();
@@ -187,6 +184,25 @@ impl Trainer<'_> {
         }
         Ok(())
     }
+}
+
+fn validate_model_size(
+    position: u64,
+    file_size: u64,
+    model_config: GptConfig,
+    completed_steps: u64,
+) -> Result<(), TrainError> {
+    // Reject sizes inconsistent with the file before allocating a model.
+    let remaining = file_size.saturating_sub(position);
+    let scalar_bytes = if completed_steps == 0 { 4 } else { 20 };
+    if (model_config.parameter_count()? as u64)
+        .checked_mul(scalar_bytes)
+        .is_none_or(|size| size > remaining)
+    {
+        return Err(invalid("checkpoint is too short for its model dimensions").into());
+    }
+
+    Ok(())
 }
 
 struct Header {
