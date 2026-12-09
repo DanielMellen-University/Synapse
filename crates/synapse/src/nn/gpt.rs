@@ -14,6 +14,8 @@ pub struct GptConfig {
     pub layers: usize,
     /// The MLP hidden width as a multiple of `d_model`.
     pub mlp_ratio: usize,
+    /// Reuses the token embedding table as the vocabulary projection.
+    pub tie_embeddings: bool,
 }
 
 impl GptConfig {
@@ -52,7 +54,7 @@ pub struct Gpt {
     position_embedding: Embedding,
     blocks: Vec<TransformerBlock>,
     final_norm: LayerNorm,
-    lm_head: Linear,
+    lm_head: Option<Linear>,
 }
 
 impl Gpt {
@@ -83,7 +85,9 @@ impl Gpt {
             position_embedding,
             blocks,
             final_norm: LayerNorm::new(config.d_model, 1e-5)?,
-            lm_head: Linear::new(config.d_model, config.vocab_size, false, rng.next_u64())?,
+            lm_head: (!config.tie_embeddings)
+                .then(|| Linear::new(config.d_model, config.vocab_size, false, rng.next_u64()))
+                .transpose()?,
         })
     }
 
@@ -111,7 +115,11 @@ impl Module<[usize]> for Gpt {
         for block in &self.blocks {
             hidden = block.forward(&hidden)?;
         }
-        let logits = self.lm_head.forward(&self.final_norm.forward(&hidden)?)?;
+        let normalized = self.final_norm.forward(&hidden)?;
+        let logits = match &self.lm_head {
+            Some(head) => head.forward(&normalized)?,
+            None => Linear::project(&normalized, self.token_embedding.weight(), None)?,
+        };
         logits.reshape(&[positions.shape()[0], self.config.vocab_size])
     }
 
@@ -135,10 +143,9 @@ impl Module<[usize]> for Gpt {
             "final_norm",
             self.final_norm.named_parameters(),
         ));
-        parameters.extend(prefix_parameters(
-            "lm_head",
-            self.lm_head.named_parameters(),
-        ));
+        if let Some(head) = &self.lm_head {
+            parameters.extend(prefix_parameters("lm_head", head.named_parameters()));
+        }
         parameters
     }
 
@@ -162,10 +169,9 @@ impl Module<[usize]> for Gpt {
             "final_norm",
             self.final_norm.named_parameters_mut(),
         ));
-        parameters.extend(prefix_parameters(
-            "lm_head",
-            self.lm_head.named_parameters_mut(),
-        ));
+        if let Some(head) = &mut self.lm_head {
+            parameters.extend(prefix_parameters("lm_head", head.named_parameters_mut()));
+        }
         parameters
     }
 }
@@ -182,6 +188,46 @@ mod tests {
             heads: 2,
             layers: 2,
             mlp_ratio: 2,
+            tie_embeddings: false,
+        }
+    }
+
+    #[test]
+    fn tied_head_uses_one_parameter_for_lookup_and_projection_gradients() {
+        let tied = Gpt::new(
+            GptConfig {
+                tie_embeddings: true,
+                ..config()
+            },
+            19,
+        )
+        .unwrap();
+        let mut separate = Gpt::new(config(), 19).unwrap();
+        assert!(
+            tied.named_parameters()
+                .iter()
+                .all(|(name, _)| name != "lm_head.weight")
+        );
+        separate.lm_head.as_mut().unwrap().parameters_mut()[0]
+            .replace(tied.token_embedding.weight().clone())
+            .unwrap();
+
+        let ids = [2, 0, 2];
+        let tied_logits = tied.forward(&ids).unwrap();
+        let separate_logits = separate.forward(&ids).unwrap();
+        assert_eq!(tied_logits.to_vec(), separate_logits.to_vec());
+        let seed =
+            Tensor::from_vec(&[3, 5], (0..15).map(|i| (i - 7) as f32 * 0.1).collect()).unwrap();
+        tied_logits.backward_with(&seed).unwrap();
+        separate_logits.backward_with(&seed).unwrap();
+        let lookup = separate.token_embedding.weight().grad().unwrap();
+        let projection = separate.lm_head.as_ref().unwrap().parameters()[0]
+            .grad()
+            .unwrap();
+        let expected = lookup.add(&projection).unwrap();
+        let actual = tied.token_embedding.weight().grad().unwrap();
+        for (actual, expected) in actual.values().zip(expected.values()) {
+            assert!((actual - expected).abs() < 1e-6);
         }
     }
 

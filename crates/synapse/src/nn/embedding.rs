@@ -22,6 +22,10 @@ impl Embedding {
         })
     }
 
+    pub(super) fn weight(&self) -> &Tensor {
+        self.weight.tensor()
+    }
+
     /// Looks up row-major IDs with an explicit shape, appending the embedding
     /// width to that shape. Each repeated ID adds to the same table gradient.
     pub fn forward_shaped(
@@ -29,7 +33,7 @@ impl Embedding {
         ids: &[usize],
         index_shape: &[usize],
     ) -> Result<Tensor, TensorError> {
-        self.weight.tensor().gather_rows(ids, index_shape)
+        self.weight().gather_rows(ids, index_shape)
     }
 }
 
