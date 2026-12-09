@@ -146,10 +146,7 @@ impl Gpt {
             return Err(TensorError::EmptyPrompt);
         }
         let total = prompt.len().saturating_add(new_tokens);
-        let max = self.config.context_length;
-        if total > max {
-            return Err(TensorError::ContextLength { length: total, max });
-        }
+        self.check_context(total)?;
         let vocab_size = self.config.vocab_size;
         if let Some(&index) = prompt.iter().find(|&&token| token >= vocab_size) {
             return Err(TensorError::GatherIndex {
@@ -182,12 +179,7 @@ impl Gpt {
         batch: usize,
         sequence: usize,
     ) -> Result<Tensor, TensorError> {
-        if sequence > self.config.context_length {
-            return Err(TensorError::ContextLength {
-                length: sequence,
-                max: self.config.context_length,
-            });
-        }
+        self.check_context(sequence)?;
         let tokens = self
             .token_embedding
             .forward_shaped(tokens, &[batch, sequence])?;
@@ -202,6 +194,14 @@ impl Gpt {
             Some(head) => head.forward(&normalized),
             None => Linear::project(&normalized, self.token_embedding.weight(), None),
         }
+    }
+
+    fn check_context(&self, length: usize) -> Result<(), TensorError> {
+        let max = self.config.context_length;
+        if length > max {
+            return Err(TensorError::ContextLength { length, max });
+        }
+        Ok(())
     }
 }
 
