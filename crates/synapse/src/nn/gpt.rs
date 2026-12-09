@@ -1,3 +1,4 @@
+use super::attention::LayerCache;
 use super::{
     Embedding, GPT_LAYER_NORM_EPSILON, LayerNorm, Linear, Module, Parameter, Sampling,
     TransformerBlock, prefix_parameters,
@@ -70,6 +71,38 @@ impl GptConfig {
     }
 }
 
+/// Attention keys and values for one sequence.
+#[derive(Debug)]
+pub struct GptCache {
+    config: GptConfig,
+    layers: Vec<LayerCache>,
+    position: usize,
+}
+
+impl GptCache {
+    /// Returns the number of tokens already evaluated.
+    pub fn len(&self) -> usize {
+        self.position
+    }
+
+    /// Returns whether the cache has no token history.
+    pub fn is_empty(&self) -> bool {
+        self.position == 0
+    }
+
+    /// Clears token history while keeping the allocated storage for reuse.
+    pub fn clear(&mut self) {
+        self.truncate(0);
+    }
+
+    fn truncate(&mut self, position: usize) {
+        for layer in &mut self.layers {
+            layer.truncate(position * self.config.d_model);
+        }
+        self.position = position;
+    }
+}
+
 /// A decoder-only GPT with token and position embeddings and a vocabulary projection.
 #[derive(Debug)]
 pub struct Gpt {
@@ -118,6 +151,51 @@ impl Gpt {
     /// Returns the model dimensions.
     pub fn config(&self) -> GptConfig {
         self.config
+    }
+
+    /// Creates empty attention storage for decoding a sequence with these weights.
+    pub fn new_cache(&self) -> GptCache {
+        GptCache {
+            config: self.config,
+            layers: (0..self.config.layers)
+                .map(|_| LayerCache::default())
+                .collect(),
+            position: 0,
+        }
+    }
+
+    /// Appends a sequence to the cache and returns logits for the appended tokens.
+    ///
+    /// Use a cache created for this model and clear it before using changed weights
+    /// or starting a new sequence. This inference path does not record gradients.
+    pub fn forward_cached(
+        &self,
+        tokens: &[usize],
+        cache: &mut GptCache,
+    ) -> Result<Tensor, TensorError> {
+        if cache.config != self.config {
+            return Err(TensorError::IncompatibleGptCache);
+        }
+        let start = cache.len();
+        let end = start.saturating_add(tokens.len());
+        self.check_context(end)?;
+        if tokens.is_empty() {
+            return Tensor::zeros(&[0, self.config.vocab_size]);
+        }
+        let output = no_grad(|| {
+            let mut hidden = self.embed(tokens, 1, tokens.len(), start)?;
+            for (block, layer_cache) in self.blocks.iter().zip(&mut cache.layers) {
+                hidden = block.forward_cached(&hidden, layer_cache)?;
+            }
+            self.project_logits(&hidden)?
+                .reshape(&[tokens.len(), self.config.vocab_size])
+        });
+        if output.is_ok() {
+            cache.position = end;
+        } else {
+            cache.truncate(start);
+        }
+        output
     }
 
     /// Returns `new_tokens` greedy continuation IDs, excluding the prompt.

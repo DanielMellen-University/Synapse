@@ -1,3 +1,4 @@
+use super::attention::LayerCache;
 use super::{
     CausalSelfAttention, GPT_LAYER_NORM_EPSILON, LayerNorm, Linear, Module, Parameter,
     prefix_parameters,
@@ -30,6 +31,16 @@ impl TransformerBlock {
             mlp_up: Linear::new(d_model, mlp_width, true, rng.next_u64())?,
             mlp_down: Linear::new(mlp_width, d_model, true, rng.next_u64())?,
         })
+    }
+
+    pub(super) fn forward_cached(
+        &self,
+        input: &Tensor,
+        cache: &mut LayerCache,
+    ) -> Result<Tensor, TensorError> {
+        let normalized = self.attention_norm.forward(input)?;
+        let attended = input.add(&self.attention.forward_cached(&normalized, cache)?)?;
+        self.feed_forward(&attended)
     }
 
     fn feed_forward(&self, attended: &Tensor) -> Result<Tensor, TensorError> {

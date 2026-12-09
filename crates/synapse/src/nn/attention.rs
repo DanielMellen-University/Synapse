@@ -1,6 +1,19 @@
 use super::{Linear, Module, Parameter, prefix_parameters};
 use crate::{Tensor, TensorError, rng::SplitMix64};
 
+#[derive(Debug, Default)]
+pub(super) struct LayerCache {
+    keys: Vec<f32>,
+    values: Vec<f32>,
+}
+
+impl LayerCache {
+    pub(super) fn truncate(&mut self, scalars: usize) {
+        self.keys.truncate(scalars);
+        self.values.truncate(scalars);
+    }
+}
+
 /// Multi-head causal self-attention over batched sequences.
 #[derive(Debug)]
 pub struct CausalSelfAttention {
@@ -31,6 +44,21 @@ impl CausalSelfAttention {
             value: projection()?,
             output: projection()?,
         })
+    }
+
+    pub(super) fn forward_cached(
+        &self,
+        input: &Tensor,
+        cache: &mut LayerCache,
+    ) -> Result<Tensor, TensorError> {
+        let first_query = cache.keys.len() / self.d_model;
+        let query = self.query.forward(input)?.split_heads(self.heads)?;
+        cache.keys.extend(self.key.forward(input)?.values());
+        cache.values.extend(self.value.forward(input)?.values());
+        let shape = [1, cache.keys.len() / self.d_model, self.d_model];
+        let key = Tensor::from_vec(&shape, cache.keys.clone())?.split_heads(self.heads)?;
+        let value = Tensor::from_vec(&shape, cache.values.clone())?.split_heads(self.heads)?;
+        self.attend(&query, &key, &value, first_query)
     }
 
     fn attend(

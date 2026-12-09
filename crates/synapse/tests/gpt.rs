@@ -107,6 +107,54 @@ fn gpt_matches_fixed_logits_and_parameter_gradients() {
 }
 
 #[test]
+fn cached_logits_match_a_full_pass_with_multiple_append_sizes() {
+    let model = fixture_model();
+    let full = model.forward(&TOKENS).unwrap().to_vec();
+    let mut cache = model.new_cache();
+    assert!(cache.is_empty());
+    for split in [1, 2, 3] {
+        let first = model.forward_cached(&TOKENS[..split], &mut cache).unwrap();
+        assert_eq!(cache.len(), split);
+        let second = model.forward_cached(&TOKENS[split..], &mut cache).unwrap();
+        let combined: Vec<_> = first.to_vec().into_iter().chain(second.to_vec()).collect();
+        assert_close(&combined, &full);
+        assert!(!first.requires_grad());
+        cache.clear();
+    }
+}
+
+#[test]
+fn cache_preserves_history_after_rejected_tokens() {
+    let model = fixture_model();
+    let mut cache = model.new_cache();
+    model.forward_cached(&TOKENS[..1], &mut cache).unwrap();
+    assert!(
+        model
+            .forward_cached(&[CONFIG.vocab_size], &mut cache)
+            .is_err()
+    );
+    assert!(model.forward_cached(&[0; 3], &mut cache).is_err());
+    let other = Gpt::new(
+        GptConfig {
+            layers: 2,
+            ..CONFIG
+        },
+        2,
+    )
+    .unwrap();
+    assert!(matches!(
+        other.forward_cached(&[1], &mut cache),
+        Err(synapse::TensorError::IncompatibleGptCache)
+    ));
+    assert_eq!(cache.len(), 1);
+    let remaining = model.forward_cached(&TOKENS[1..], &mut cache).unwrap();
+    assert_close(
+        &remaining.to_vec(),
+        &model.forward(&TOKENS).unwrap().to_vec()[3..],
+    );
+}
+
+#[test]
 fn future_tokens_do_not_affect_earlier_logits_or_receive_gradients_from_them() {
     let model = fixture_model();
     let baseline = model.forward(&[1, 0, 1]).unwrap();

@@ -16,7 +16,7 @@ mod transformer;
 
 pub use attention::CausalSelfAttention;
 pub use embedding::Embedding;
-pub use gpt::{Gpt, GptConfig};
+pub use gpt::{Gpt, GptCache, GptConfig};
 pub use layer_norm::LayerNorm;
 pub use linear::Linear;
 pub use parameter::Parameter;
