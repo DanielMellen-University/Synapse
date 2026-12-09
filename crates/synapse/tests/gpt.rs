@@ -129,3 +129,26 @@ fn future_tokens_do_not_affect_earlier_logits_or_receive_gradients_from_them() {
         }
     }
 }
+
+#[test]
+fn all_tiny_gpt_parameters_pass_finite_differences() {
+    let model = fixture_model();
+    let inputs: Vec<_> = model
+        .parameters()
+        .into_iter()
+        .map(|parameter| parameter.tensor().clone())
+        .collect();
+    let seed = logit_seed();
+    synapse::gradcheck(
+        &inputs,
+        |values| {
+            let mut model = Gpt::new(CONFIG, 0)?;
+            for (parameter, value) in model.parameters_mut().into_iter().zip(values) {
+                *parameter = synapse::nn::Parameter::new(value.clone());
+            }
+            Ok(model.forward(&TOKENS)?.multiply(&seed)?.sum_tensor())
+        },
+        synapse::GradCheckOptions::default(),
+    )
+    .unwrap();
+}
