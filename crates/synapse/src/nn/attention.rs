@@ -1,5 +1,5 @@
-use super::{Linear, Module, Parameter, init::SplitMix64, prefix_parameters};
-use crate::{Tensor, TensorError};
+use super::{Linear, Module, Parameter, prefix_parameters};
+use crate::{Tensor, TensorError, rng::SplitMix64};
 
 /// Multi-head causal self-attention over batched sequences.
 #[derive(Debug)]

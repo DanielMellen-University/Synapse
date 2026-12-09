@@ -1,7 +1,5 @@
-use super::{
-    CausalSelfAttention, LayerNorm, Linear, Module, Parameter, init::SplitMix64, prefix_parameters,
-};
-use crate::{Tensor, TensorError};
+use super::{CausalSelfAttention, LayerNorm, Linear, Module, Parameter, prefix_parameters};
+use crate::{Tensor, TensorError, rng::SplitMix64};
 
 /// A pre-LayerNorm transformer block with causal attention and a GELU MLP.
 #[derive(Debug)]

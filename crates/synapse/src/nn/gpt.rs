@@ -1,8 +1,7 @@
 use super::{
-    Embedding, LayerNorm, Linear, Module, Parameter, Sampling, TransformerBlock, init::SplitMix64,
-    prefix_parameters,
+    Embedding, LayerNorm, Linear, Module, Parameter, Sampling, TransformerBlock, prefix_parameters,
 };
-use crate::{Tensor, TensorError, no_grad};
+use crate::{Tensor, TensorError, no_grad, rng::SplitMix64};
 
 /// Dimensions of a GPT with learned absolute positions and full multi-head attention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
