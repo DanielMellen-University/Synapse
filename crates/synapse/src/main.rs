@@ -13,7 +13,7 @@ const HELP: &str = "Usage
   synapse sample <checkpoint> <prompt> <new-tokens>
 
 Train a byte-level GPT on a text file. The last tenth of the file is held out.
-Defaults are 32 steps, validation every 8 steps, seed 47, batch size 2, and
+Defaults are 64 steps, validation every 8 steps, seed 47, batch size 2, and
 one batch per update. With --resume, --steps is the total number of updates
 and training settings are taken from the checkpoint.
 Sampling uses greedy decoding within the context length saved in the checkpoint.
@@ -47,7 +47,7 @@ impl TrainArgs {
         let mut options = Self {
             corpus: PathBuf::from(required(args.next(), "corpus path")?),
             checkpoint: PathBuf::from(required(args.next(), "checkpoint path")?),
-            steps: 32,
+            steps: 64,
             eval_every: 8,
             seed: None,
             batch_size: None,
@@ -96,7 +96,7 @@ impl TrainArgs {
                 batch_size: self.batch_size.unwrap_or(2),
                 accumulation_steps: self.accumulation.unwrap_or(1),
                 max_grad_norm: 1.0,
-                schedule: WarmupCosine::new(0.001, 0.0001, 2, 30)?,
+                schedule: WarmupCosine::new(0.002, 0.0002, 4, 60)?,
             },
             AdamWConfig::default(),
             seed,
