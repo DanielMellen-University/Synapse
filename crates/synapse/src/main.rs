@@ -112,17 +112,24 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let mut args = std::env::args_os().skip(1);
-    match args.next() {
-        Some(command) if command == "train" => train(TrainArgs::parse(args)?),
-        Some(command) if command == "sample" => sample(args),
-        Some(command) if command != "--help" && command != "-h" && command != "help" => {
-            Err(invalid(format!("unknown command {command:?}; see synapse --help")).into())
-        }
-        _ => {
+    let mut args = std::env::args_os().skip(1).peekable();
+    let command = args.next().unwrap_or_else(|| OsString::from("help"));
+    match command.to_str() {
+        Some("train" | "sample")
+            if args
+                .peek()
+                .is_some_and(|flag| flag == "--help" || flag == "-h") =>
+        {
             print!("{HELP}");
             Ok(())
         }
+        Some("train") => train(TrainArgs::parse(args)?),
+        Some("sample") => sample(args),
+        Some("help" | "--help" | "-h") => {
+            print!("{HELP}");
+            Ok(())
+        }
+        _ => Err(invalid(format!("unknown command {command:?}. See synapse --help")).into()),
     }
 }
 
@@ -194,7 +201,7 @@ fn log_validation(trainer: &Trainer<'_>) -> Result<(), Box<dyn Error>> {
 }
 
 fn required(value: Option<OsString>, label: &str) -> io::Result<OsString> {
-    value.ok_or_else(|| invalid(format!("missing {label}; see synapse --help")))
+    value.ok_or_else(|| invalid(format!("missing {label}. See synapse --help")))
 }
 
 fn number<T: FromStr>(value: Option<OsString>, label: &str) -> io::Result<T> {
