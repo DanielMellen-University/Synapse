@@ -43,3 +43,26 @@ The example checks that both paths produce the same token IDs before timing.
 A local release run measured 224 tokens/s for full-prefix generation and
 1,914 tokens/s with the cache, an 8.53x speedup on this workload. The timing
 includes prompt evaluation for each request.
+
+
+## Axon continuous batching
+
+Run a fixed in-process workload of 16 requests, each generating 16 tokens
+from a 64-wide, two-layer GPT. The sequential run has one client and the
+continuous run has four. Both use the same four prompts, model seed and
+sampling parameters. The benchmark warms up each configuration with one
+request.
+
+```sh
+RAYON_NUM_THREADS=4 cargo run --release --locked -j 4 -p axon --example continuous_batching
+```
+
+Throughput counts generated tokens per second across all clients. The p50
+and p95 values measure client latency from submission until the full
+continuation is available, including time spent waiting in the queue.
+The workload measures scheduler and model work in-process.
+
+| Local release run | Tokens/s | p50 latency | p95 latency |
+| --- | ---: | ---: | ---: |
+| Sequential | 1,222 | 10.49 ms | 37.36 ms |
+| Continuous | 1,866 | 33.34 ms | 43.29 ms |

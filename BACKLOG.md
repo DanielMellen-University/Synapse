@@ -18,6 +18,6 @@ Axon is a new crate in this repo that loads a GPT trained with Synapse and answe
 10. **Sampling controls (done).** Temperature, top-k and seed in the request. Done when seeded requests repeat exactly, and settings match Synapse sampling.
 11. **Limits and errors (done).** Max tokens, max context, queue limit, timeouts, JSON error format. Done when over-limit requests get a clear JSON error and slow clients are dropped.
 12. **Health and stats endpoint (done).** Reports queue depth, active batch size and tokens per second. Done when reported counts match the scheduler in a test.
-13. **Benchmarks.** Throughput and latency, one request at a time against continuous batching. Done when a benchmark prints both numbers for a fixed workload.
+13. **Benchmarks (done).** Throughput and latency, one request at a time against continuous batching. Done when a benchmark prints both numbers for a fixed workload.
 14. **Docs and demo.** README section, API reference, plain-English design doc, demo script. Done when someone can start the server and send a request from the README alone.
 15. **Graceful shutdown.** Finishes in-flight requests before exiting on Ctrl+C. Done when a test sends Ctrl+C during generation and every request still gets its full answer.
