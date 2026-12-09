@@ -40,6 +40,32 @@ Training logs loss, learning rate and throughput each step, plus held-out loss a
 
 The output path for `export` must be new. The [Neuron export guide](docs/neuron-export.md) documents the GGUF format, the compatible Neuron branch, and how to verify logits.
 
+## Serve a Synapse checkpoint with Axon
+
+Build both binaries, train a small byte-level model, and start the server.
+
+```sh
+cargo +stable build --workspace --release --locked -j 4
+demo_dir=$(mktemp -d)
+for i in $(seq 1 64); do printf '%s\n' 'hello world'; done > "$demo_dir/corpus.txt"
+RAYON_NUM_THREADS=4 target/release/synapse train "$demo_dir/corpus.txt" "$demo_dir/model.syn" --steps 2 --batch-size 1
+RAYON_NUM_THREADS=4 target/release/axon "$demo_dir/model.syn" 127.0.0.1:8080
+```
+
+From a second terminal, request an eight-token continuation.
+
+```sh
+curl --fail-with-body -H 'Content-Type: application/json' \
+  -d '{"prompt":"hello ","max_tokens":8,"seed":47}' \
+  http://127.0.0.1:8080/generate
+```
+
+Press Ctrl+C in the server terminal to let active requests finish before Axon exits.
+Run `scripts/axon-demo.sh` to train, send a complete request and a
+streaming request, and stop the server automatically. See the
+[HTTP API](docs/axon-api.md), [server design](docs/axon-design.md) and
+[benchmarks](docs/benchmarks.md#axon-continuous-batching).
+
 ## Rust library
 
 The library exposes tensors, autograd, trainable layers and optimizers, GPT, and the trainer. The [Rust library guide](docs/library.md) includes worked examples for each.
@@ -61,6 +87,7 @@ Run `RAYON_NUM_THREADS=4 target/release/synapse bench 12` for training throughpu
 | Path | Contents |
 | --- | --- |
 | [crates/synapse](crates/synapse) | Rust library, CLI, tests, and benchmarks |
+| [crates/axon](crates/axon) | HTTP inference, continuous batching, and benchmarks |
 | [docs](docs) | Library examples, checkpoint and GGUF formats, and CPU benchmark results |
 | [.github/workflows](.github/workflows) | CI |
 | [ROADMAP.md](ROADMAP.md) | Milestone completion criteria |

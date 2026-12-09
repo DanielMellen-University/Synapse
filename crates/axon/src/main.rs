@@ -6,6 +6,8 @@ use axon::{
     http,
 };
 
+mod interrupt;
+
 fn main() {
     if let Err(error) = run() {
         eprintln!("axon: {error}");
@@ -31,11 +33,15 @@ fn run() -> Result<(), Box<dyn Error>> {
         })?;
     let listener = TcpListener::bind(address)?;
     let model = Model::load(PathBuf::from(path))?;
+    interrupt::install()?;
     let (engine, worker) = Engine::with_limits(model, EngineLimits::default())?;
     println!("Axon listening on {}", listener.local_addr()?);
-    let result = http::serve(listener, 64.try_into()?, move |request| {
-        api::route(&engine, request)
-    });
+    let result = http::serve_until(
+        listener,
+        64.try_into()?,
+        &interrupt::STOPPING,
+        move |request| api::route(&engine, request),
+    );
     worker
         .join()
         .map_err(|_| io::Error::other("generation worker panicked"))?;

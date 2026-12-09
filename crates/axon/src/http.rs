@@ -6,10 +6,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     num::NonZeroUsize,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -452,34 +449,57 @@ pub fn serve(
     max_connections: NonZeroUsize,
     handle: impl Fn(Request) -> Response + Send + Sync + 'static,
 ) -> io::Result<()> {
-    let active = Arc::new(AtomicUsize::new(0));
-    let handle = Arc::new(handle);
-    for stream in listener.incoming() {
-        let mut stream = stream?;
-        stream.set_write_timeout(Some(Duration::from_secs(10)))?;
-        if active.load(Ordering::Relaxed) >= max_connections.get() {
-            let _ = Response::error(
-                Status::ServiceUnavailable,
-                "connection_limit",
-                "too many connections",
-            )
-            .write(&mut stream, true);
-            continue;
-        }
-        active.fetch_add(1, Ordering::Relaxed);
-        let connection = ConnectionCount(Arc::clone(&active));
-        let handle = Arc::clone(&handle);
-        thread::Builder::new().spawn(move || {
-            let _connection = connection;
-            let _ = serve_connection(stream, |request| handle(request));
-        })?;
-    }
-    Ok(())
+    serve_until(listener, max_connections, &AtomicBool::new(false), handle)
 }
 
-struct ConnectionCount(Arc<AtomicUsize>);
+/// Stops accepting sockets when shutdown is set, then waits for the serving workers.
+pub fn serve_until(
+    listener: TcpListener,
+    max_connections: NonZeroUsize,
+    shutdown: &AtomicBool,
+    handle: impl Fn(Request) -> Response + Sync,
+) -> io::Result<()> {
+    listener.set_nonblocking(true)?;
+    let active = AtomicUsize::new(0);
+    let handle = &handle;
+    let active = &active;
+    thread::scope(|workers| {
+        while !shutdown.load(Ordering::Acquire) {
+            let mut stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            stream.set_nonblocking(false)?;
+            stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+            if active.load(Ordering::Relaxed) >= max_connections.get() {
+                let _ = Response::error(
+                    Status::ServiceUnavailable,
+                    "connection_limit",
+                    "too many connections",
+                )
+                .write(&mut stream, true);
+                continue;
+            }
+            active.fetch_add(1, Ordering::Relaxed);
+            let connection = ConnectionCount(active);
+            thread::Builder::new().spawn_scoped(workers, move || {
+                let _connection = connection;
+                let _ = serve_socket(stream, Duration::from_secs(10), Some(shutdown), handle);
+            })?;
+        }
+        drop(listener);
+        Ok(())
+    })
+}
 
-impl Drop for ConnectionCount {
+struct ConnectionCount<'a>(&'a AtomicUsize);
+
+impl Drop for ConnectionCount<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
     }
@@ -492,8 +512,17 @@ pub fn serve_connection(stream: TcpStream, handle: impl Fn(Request) -> Response)
 
 /// Serves one connection with a wall-clock deadline for each HTTP request.
 pub fn serve_connection_with_timeout(
+    stream: TcpStream,
+    timeout: Duration,
+    handle: impl Fn(Request) -> Response,
+) -> io::Result<()> {
+    serve_socket(stream, timeout, None, handle)
+}
+
+fn serve_socket(
     mut stream: TcpStream,
     timeout: Duration,
+    shutdown: Option<&AtomicBool>,
     handle: impl Fn(Request) -> Response,
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
@@ -501,8 +530,11 @@ pub fn serve_connection_with_timeout(
     let mut input = BufReader::new(DeadlineReader {
         socket: stream.try_clone()?,
         deadline: Instant::now(),
+        shutdown,
+        started: false,
     });
     loop {
+        input.get_mut().started = !input.buffer().is_empty();
         input.get_mut().deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "HTTP timeout is too large")
         })?;
@@ -514,27 +546,56 @@ pub fn serve_connection_with_timeout(
                     .write(&mut stream, true);
             }
         };
-        let close = request.wants_close();
+        let close = request.wants_close() || is_stopping(shutdown);
         handle(request).write(&mut stream, close)?;
-        if close {
+        if close || is_stopping(shutdown) {
             return Ok(());
         }
     }
 }
 
-struct DeadlineReader {
-    socket: TcpStream,
-    deadline: Instant,
+fn is_stopping(shutdown: Option<&AtomicBool>) -> bool {
+    shutdown.is_some_and(|flag| flag.load(Ordering::Acquire))
 }
 
-impl Read for DeadlineReader {
+struct DeadlineReader<'a> {
+    socket: TcpStream,
+    deadline: Instant,
+    shutdown: Option<&'a AtomicBool>,
+    started: bool,
+}
+
+impl Read for DeadlineReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
+        loop {
+            let idle = self.shutdown.is_some() && !self.started;
+            if idle && is_stopping(self.shutdown) {
+                return Ok(0);
+            }
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let timeout = if idle {
+                remaining.min(Duration::from_millis(50))
+            } else {
+                remaining
+            };
+            self.socket.set_read_timeout(Some(timeout))?;
+            match self.socket.read(buffer) {
+                Ok(count) => {
+                    self.started |= count != 0;
+                    return Ok(count);
+                }
+                Err(error)
+                    if idle
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) => {}
+                Err(error) => return Err(error),
+            }
         }
-        self.socket.set_read_timeout(Some(remaining))?;
-        self.socket.read(buffer)
     }
 }
 

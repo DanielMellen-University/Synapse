@@ -84,3 +84,77 @@ fn drops_a_client_before_a_partial_request_can_hold_the_socket_open() {
     assert_eq!(response.read(&mut [0]).unwrap(), 0);
     worker.join().unwrap();
 }
+
+#[test]
+fn shutdown_waits_for_a_handler_already_producing_a_response() {
+    use std::sync::{
+        Arc, Barrier,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    let worker = {
+        let shutdown = Arc::clone(&shutdown);
+        let entered = Arc::clone(&entered);
+        let release = Arc::clone(&release);
+        thread::spawn(move || {
+            axon::http::serve_until(listener, 1.try_into().unwrap(), &shutdown, |_| {
+                entered.wait();
+                release.wait();
+                Response::text(Status::Ok, "completed")
+            })
+            .unwrap();
+        })
+    };
+    let mut socket = TcpStream::connect(address).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    socket
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    entered.wait();
+    shutdown.store(true, Ordering::Release);
+    assert!(!worker.is_finished());
+    release.wait();
+    let (_, body) = read(&mut BufReader::new(socket));
+    assert_eq!(body, "completed");
+    worker.join().unwrap();
+}
+
+#[test]
+fn shutdown_releases_an_idle_keep_alive_connection() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let worker = {
+        let shutdown = Arc::clone(&shutdown);
+        thread::spawn(move || {
+            axon::http::serve_until(listener, 1.try_into().unwrap(), &shutdown, |_| {
+                Response::text(Status::Ok, "ready")
+            })
+            .unwrap();
+        })
+    };
+    let mut socket = TcpStream::connect(address).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    socket
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .unwrap();
+    let mut response = BufReader::new(socket);
+    assert_eq!(read(&mut response).1, "ready");
+    shutdown.store(true, Ordering::Release);
+    assert_eq!(response.read(&mut [0]).unwrap(), 0);
+    worker.join().unwrap();
+}
