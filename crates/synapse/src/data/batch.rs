@@ -90,9 +90,12 @@ mod tests {
             let split_bytes = dataset.bytes(split);
             for (inputs, targets) in next
                 .inputs
-                .chunks_exact(3)
-                .zip(next.targets.chunks_exact(3))
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(next.targets.as_chunks::<3>().0.iter())
             {
+                let (inputs, targets) = (inputs.as_slice(), targets.as_slice());
                 let start = inputs[0] - usize::from(split_bytes[0]);
                 assert_eq!(
                     inputs,
