@@ -6,12 +6,17 @@ impl Tensor {
     /// The trailing axes are queries and keys, both starting at position zero.
     /// Masked entries have zero gradient.
     pub fn causal_mask(&self) -> Result<Self, TensorError> {
+        self.causal_mask_from(0)
+    }
+
+    pub(crate) fn causal_mask_from(&self, first_query: usize) -> Result<Self, TensorError> {
         let &[.., queries, keys] = self.shape() else {
             return Err(TensorError::CausalMaskShape {
                 shape: self.shape.clone(),
             });
         };
-        let allowed = move |linear| linear % keys <= linear / keys % queries;
+        let allowed =
+            move |linear| linear % keys <= first_query.saturating_add(linear / keys % queries);
         let data = self
             .values()
             .enumerate()
@@ -58,6 +63,21 @@ mod tests {
         assert_eq!(
             input.grad().unwrap().to_vec(),
             [1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn includes_cached_keys_before_the_first_query() {
+        let input = Tensor::ones(&[2, 4]).unwrap().with_grad();
+        let masked = input.causal_mask_from(2).unwrap();
+        assert_eq!(
+            masked.to_vec(),
+            [1.0, 1.0, 1.0, f32::NEG_INFINITY, 1.0, 1.0, 1.0, 1.0]
+        );
+        masked.sum_tensor().backward().unwrap();
+        assert_eq!(
+            input.grad().unwrap().to_vec(),
+            [1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0]
         );
     }
 
