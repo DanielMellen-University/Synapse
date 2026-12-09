@@ -60,6 +60,7 @@ curl --fail-with-body -H 'Content-Type: application/json' \
   http://127.0.0.1:8080/generate
 ```
 
+Press Ctrl+C in the server terminal to let active requests finish before Axon exits.
 Run `scripts/axon-demo.sh` to train, send a complete request and a
 streaming request, and stop the server automatically. See the
 [HTTP API](docs/axon-api.md), [server design](docs/axon-design.md) and
