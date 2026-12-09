@@ -1,5 +1,6 @@
 //! Inference for GPT models trained with Synapse.
 
+pub mod engine;
 pub mod generation;
 pub mod http;
 mod model;
