@@ -14,6 +14,8 @@ pub struct GenerateRequest {
     pub max_tokens: usize,
     #[serde(default)]
     pub seed: u64,
+    #[serde(default)]
+    pub stream: bool,
 }
 
 impl GenerateRequest {

@@ -49,3 +49,64 @@ fn generate_route_returns_synapse_tokens_for_a_fixed_seed() {
     drop(engine);
     worker.join().unwrap();
 }
+
+#[test]
+fn streamed_tokens_and_text_match_a_complete_response() {
+    let (engine, worker) = Engine::spawn(
+        Model::from_gpt(Gpt::new(CONFIG, 19).unwrap()),
+        2.try_into().unwrap(),
+        4.try_into().unwrap(),
+    )
+    .unwrap();
+    let read = |stream| {
+        let json =
+            serde_json::json!({"prompt": "hello", "max_tokens": 8, "stream": stream}).to_string();
+        let request = format!(
+            "POST /generate HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{json}",
+            json.len()
+        );
+        let request = Request::read(&mut request.as_bytes()).unwrap().unwrap();
+        let mut wire = Vec::new();
+        api::route(&engine, request).write(&mut wire, true).unwrap();
+        wire
+    };
+    let complete = read(false);
+    let (_, body) = std::str::from_utf8(&complete)
+        .unwrap()
+        .split_once("\r\n\r\n")
+        .unwrap();
+    let complete: Generation = serde_json::from_str(body).unwrap();
+    let streaming = read(true);
+    let (head, mut body) = std::str::from_utf8(&streaming)
+        .unwrap()
+        .split_once("\r\n\r\n")
+        .unwrap();
+    assert!(head.contains("Transfer-Encoding: chunked"));
+    let mut tokens = Vec::new();
+    let mut text = String::new();
+    let mut done = 0;
+    while body != "0\r\n\r\n" {
+        let (size, rest) = body.split_once("\r\n").unwrap();
+        let size = usize::from_str_radix(size, 16).unwrap();
+        let event: serde_json::Value = serde_json::from_str(&rest[..size]).unwrap();
+        assert!(rest[..size].ends_with('\n'));
+        text.push_str(event["text"].as_str().unwrap());
+        if let Some(id) = event["token_id"].as_u64() {
+            tokens.push(id as usize);
+        } else {
+            assert_eq!(event["done"], true);
+            done += 1;
+        }
+        body = rest[size..].strip_prefix("\r\n").unwrap();
+    }
+    assert_eq!(done, 1);
+    assert_eq!(
+        Generation {
+            text,
+            token_ids: tokens
+        },
+        complete
+    );
+    drop(engine);
+    worker.join().unwrap();
+}
