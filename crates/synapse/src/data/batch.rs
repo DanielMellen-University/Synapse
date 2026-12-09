@@ -57,7 +57,7 @@ impl BatchSampler {
     }
 }
 
-pub(super) fn window_count(bytes: &[u8], sequence_length: usize) -> io::Result<usize> {
+pub(crate) fn window_count(bytes: &[u8], sequence_length: usize) -> io::Result<usize> {
     if sequence_length == 0 || sequence_length >= bytes.len() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
