@@ -121,3 +121,42 @@ fn checkpoints_round_trip_before_and_after_the_first_update() {
     fs::write(&rewritten, &bytes[..bytes.len() - 1]).unwrap();
     assert!(Checkpoint::load(&rewritten).is_err());
 }
+
+#[test]
+fn resumed_training_matches_uninterrupted_training_bit_for_bit() {
+    let directory = TestDirectory::new();
+    let interrupted_path = directory.0.join("interrupted.syn");
+    let resumed_path = directory.0.join("resumed.syn");
+    let uninterrupted_path = directory.0.join("uninterrupted.syn");
+    let dataset = TextDataset::from_bytes(corpus()).unwrap();
+    let mut uninterrupted = trainer(&dataset);
+    let mut interrupted = trainer(&dataset);
+
+    for _ in 0..3 {
+        uninterrupted.step().unwrap();
+        interrupted.step().unwrap();
+    }
+    interrupted.save_checkpoint(&interrupted_path).unwrap();
+    let mut resumed = Checkpoint::load(&interrupted_path)
+        .unwrap()
+        .resume(&dataset)
+        .unwrap();
+    for _ in 0..5 {
+        // Changing the evaluation cadence must leave the training RNG alone.
+        resumed.validation_loss(2, 123).unwrap();
+        let expected = uninterrupted.step().unwrap();
+        let actual = resumed.step().unwrap();
+        assert_eq!(actual.step, expected.step);
+        assert_eq!(actual.loss.to_bits(), expected.loss.to_bits());
+        assert_eq!(
+            actual.learning_rate.to_bits(),
+            expected.learning_rate.to_bits()
+        );
+    }
+    uninterrupted.save_checkpoint(&uninterrupted_path).unwrap();
+    resumed.save_checkpoint(&resumed_path).unwrap();
+    assert_eq!(
+        fs::read(&uninterrupted_path).unwrap(),
+        fs::read(&resumed_path).unwrap()
+    );
+}
