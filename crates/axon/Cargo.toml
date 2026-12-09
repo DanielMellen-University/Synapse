@@ -1,0 +1,9 @@
+[package]
+name = "axon"
+version = "0.1.0"
+edition = "2024"
+description = "CPU text generation server for Synapse"
+license = "MIT"
+
+[dependencies]
+synapse = { path = "../synapse" }
