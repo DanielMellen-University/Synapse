@@ -170,12 +170,7 @@ impl Gpt {
         sequence: usize,
     ) -> Result<Tensor, TensorError> {
         self.check_context(sequence)?;
-        let tokens = self
-            .token_embedding
-            .forward_shaped(tokens, &[batch, sequence])?;
-        let positions: Vec<_> = (0..sequence).collect();
-        let positions = self.position_embedding.forward(&positions)?;
-        let mut hidden = tokens.add(&positions)?;
+        let mut hidden = self.embed(tokens, batch, sequence, 0)?;
         for block in &self.blocks {
             hidden = block.forward(&hidden)?;
         }
@@ -184,6 +179,20 @@ impl Gpt {
             Some(head) => head.forward(&normalized),
             None => Linear::project(&normalized, self.token_embedding.weight(), None),
         }
+    }
+
+    fn embed(
+        &self,
+        tokens: &[usize],
+        batch: usize,
+        sequence: usize,
+        first_position: usize,
+    ) -> Result<Tensor, TensorError> {
+        let tokens = self
+            .token_embedding
+            .forward_shaped(tokens, &[batch, sequence])?;
+        let positions: Vec<_> = (first_position..first_position + sequence).collect();
+        tokens.add(&self.position_embedding.forward(&positions)?)
     }
 
     fn check_generation(&self, prompt: &[usize], new_tokens: usize) -> Result<usize, TensorError> {
