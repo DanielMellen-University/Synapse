@@ -48,6 +48,8 @@ pub enum OptimizerError {
         expected: Vec<usize>,
         actual: Vec<usize>,
     },
+    /// An AdamW moment buffer or update count is invalid.
+    InvalidState { name: String },
     /// A parameter's AdamW step counter cannot be incremented.
     StepOverflow { name: String },
     /// At least one gradient element is NaN or infinite.
@@ -75,6 +77,7 @@ impl fmt::Display for OptimizerError {
                 f,
                 "parameter {name:?} has shape {actual:?}, expected {expected:?} from optimizer state"
             ),
+            Self::InvalidState { name } => write!(f, "invalid AdamW state for parameter {name:?}"),
             Self::StepOverflow { name } => write!(f, "AdamW step counter overflow for {name:?}"),
             Self::NonFiniteGradientNorm => f.write_str("global gradient norm is not finite"),
             Self::EmptyDecay => f.write_str("cosine decay requires at least one step"),
