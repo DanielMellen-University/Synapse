@@ -12,6 +12,11 @@ pub fn decode_bytes(tokens: &[usize]) -> Option<Vec<u8>> {
     ByteTokenizer::decode(tokens)
 }
 
+/// Renders decoded bytes as UTF-8, replacing invalid byte sequences.
+pub fn decode(tokens: &[usize]) -> Option<String> {
+    decode_bytes(tokens).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -23,6 +28,13 @@ mod tests {
         assert_eq!(decode_bytes(&tokens), ByteTokenizer::decode(&tokens));
         assert_eq!(decode_bytes(&tokens).as_deref(), Some(prompt.as_bytes()));
         assert_eq!(decode_bytes(&[256]), None);
+    }
+
+    #[test]
+    fn preserves_valid_text_and_replaces_invalid_generated_bytes() {
+        assert_eq!(decode(&encode("Café 🦀")).as_deref(), Some("Café 🦀"));
+        assert_eq!(decode(&[255, 120]).as_deref(), Some("�x"));
+        assert_eq!(decode(&[256]), None);
     }
 
     #[test]

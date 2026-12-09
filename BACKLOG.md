@@ -8,7 +8,7 @@ Axon is a new crate in this repo that loads a GPT trained with Synapse and answe
 
 1. **KV cache (done).** Stores each layer's keys and values so every new token only computes its own attention. Done when cached and uncached generation match token for token on fixed prompts, and cached is faster.
 2. **Load Synapse models (done).** Loads GPT weights and config from a Synapse checkpoint or export. Done when Axon and Synapse give the same logits for one fixed token sequence.
-3. **Prompt tokenization.** Turns prompt text into token IDs with the same tokenizer Synapse trained with. Done when encoding then decoding a fixed string round-trips and matches Synapse.
+3. **Prompt tokenization (done).** Turns prompt text into token IDs with the same tokenizer Synapse trained with. Done when encoding then decoding a fixed string round-trips and matches Synapse.
 4. **HTTP/1.1 server from scratch.** Accepts TCP connections, parses request line, headers and body, writes responses. Done when curl GET and POST get the right status and body, including keep-alive.
 5. **JSON reader and writer.** Parses and writes the JSON bodies for requests and responses. Done when round-trip tests pass, and broken JSON returns a clear error.
 6. **Generate endpoint.** POST with prompt and settings, returns generated text as JSON. Done when a fixed seed returns the same tokens as Synapse generate.
