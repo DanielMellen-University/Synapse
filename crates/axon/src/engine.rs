@@ -207,3 +207,79 @@ impl Batch {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use synapse::nn::Gpt;
+
+    const CONFIG: GptConfig = GptConfig {
+        vocab_size: 256,
+        context_length: 12,
+        d_model: 8,
+        heads: 2,
+        layers: 2,
+        mlp_ratio: 2,
+        tie_embeddings: true,
+    };
+
+    fn job(input: &[usize], remaining: usize) -> (Waiting, Ticket) {
+        let (output, events) = mpsc::channel();
+        (
+            Waiting {
+                input: input.to_vec(),
+                sampler: TokenSampler::new(Sampling::Greedy, CONFIG.vocab_size, 1).unwrap(),
+                remaining,
+                output,
+            },
+            Ticket { events, remaining },
+        )
+    }
+
+    #[test]
+    fn newly_waiting_request_runs_alongside_an_existing_sequence() {
+        let gpt = Gpt::new(CONFIG, 19).unwrap();
+        let first_prompt = [1, 4];
+        let second_prompt = [90, 0, 6];
+        let first_expected = gpt.generate_greedy(&first_prompt, 4).unwrap();
+        let second_expected = gpt.generate_greedy(&second_prompt, 2).unwrap();
+        let mut batch = Batch {
+            model: Model::from_gpt(gpt),
+            active: Vec::new(),
+        };
+        let (first, mut first_tokens) = job(&first_prompt, 4);
+        batch.admit(first);
+        batch.step();
+        assert_eq!(
+            first_tokens.events.try_recv().unwrap().unwrap(),
+            first_expected[0]
+        );
+        first_tokens.remaining -= 1;
+
+        let (second, mut second_tokens) = job(&second_prompt, 2);
+        batch.admit(second);
+        batch.step();
+        assert_eq!(
+            first_tokens.events.try_recv().unwrap().unwrap(),
+            first_expected[1]
+        );
+        assert_eq!(
+            second_tokens.events.try_recv().unwrap().unwrap(),
+            second_expected[0]
+        );
+        first_tokens.remaining -= 1;
+        second_tokens.remaining -= 1;
+        batch.step();
+        assert_eq!(batch.active.len(), 1);
+        batch.step();
+        assert!(batch.active.is_empty());
+        assert_eq!(
+            first_tokens.finish().unwrap().token_ids,
+            first_expected[2..]
+        );
+        assert_eq!(
+            second_tokens.finish().unwrap().token_ids,
+            second_expected[1..]
+        );
+    }
+}
