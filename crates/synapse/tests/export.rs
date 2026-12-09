@@ -1,7 +1,11 @@
-use std::io::{Cursor, Read};
+use std::{
+    fs,
+    io::{self, Cursor, Read},
+    path::PathBuf,
+};
 use synapse::{
     Tensor,
-    export::write_neuron,
+    export::{save_neuron, write_neuron},
     nn::{Gpt, GptConfig, Module},
 };
 
@@ -130,4 +134,58 @@ fn string(reader: &mut impl Read) -> String {
     let mut bytes = vec![0; len as usize];
     reader.read_exact(&mut bytes).unwrap();
     String::from_utf8(bytes).unwrap()
+}
+
+#[test]
+fn unsupported_vocabulary_and_nonfinite_weights_leave_writer_untouched() {
+    let mut output = Vec::new();
+    let error = write_neuron(&model(true, 12), &mut output).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("256-token"));
+    assert!(output.is_empty());
+
+    let mut model = model(true, 256);
+    let (_, parameter) = model.named_parameters_mut().pop().unwrap();
+    parameter
+        .replace(Tensor::full(parameter.tensor().shape(), f32::NAN).unwrap())
+        .unwrap();
+    let error = write_neuron(&model, &mut output).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("nonfinite"));
+    assert!(output.is_empty());
+}
+
+#[test]
+fn concurrent_exports_never_replace_an_existing_destination() {
+    let path = std::env::temp_dir().join(format!(
+        "synapse-export-{}-{}.gguf",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    struct Output(PathBuf);
+    impl Drop for Output {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let output = Output(path);
+    let path = &output.0;
+    let outcomes = std::thread::scope(|scope| {
+        let first = scope.spawn(|| save_neuron(&model(false, 256), path));
+        let second = scope.spawn(|| save_neuron(&model(true, 256), path));
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    assert_eq!(outcomes.iter().filter(|result| result.is_ok()).count(), 1);
+    let error = outcomes.into_iter().find_map(Result::err).unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    let original = fs::read(path).unwrap();
+    assert!(original.starts_with(b"GGUF"));
+    assert_eq!(
+        save_neuron(&model(true, 256), path).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(path).unwrap(), original);
 }
