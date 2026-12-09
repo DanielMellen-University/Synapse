@@ -1,6 +1,6 @@
 # Synapse GGUF export
 
-`synapse export <checkpoint> <model.gguf>` writes a trained byte GPT to a new file for Neuron. Rust callers can use `synapse::export::save_neuron` for a new path or `synapse::export::write_neuron` for a fresh stream. The training checkpoint remains the source for resuming a run.
+`synapse export <checkpoint> <model.gguf>` writes a trained byte GPT to a new file for Neuron. Rust callers can use `synapse::export::save_neuron` for a new path or `synapse::export::write_neuron` for a fresh stream. The training checkpoint remains the source for resuming a run. Saving to a new path uses a hard link to publish the completed file on the same filesystem.
 
 ## Container
 
@@ -40,3 +40,31 @@ GGUF dimensions list the contiguous dimension first. Weights retain Synapse's ro
 | `blk.N.ffn_down.weight`, `blk.N.ffn_down.bias` | `[F, D]`, `[D]` |
 
 `N` is zero-based. The model adds token and position embeddings, then applies pre-LayerNorm causal self-attention and a pre-LayerNorm MLP with residual connections around both. LayerNorm uses the population variance and learned gain and bias. Attention scales the query-key dot product by the inverse square root of the head width. The MLP applies the tanh approximation to GELU after the up projection. Final LayerNorm and a bias-free output projection produce the logits. When `output.weight` is omitted, the output projection reuses `token_embd.weight`.
+
+## Reproduce the logit comparison
+
+Build the companion loader from [Neuron's Synapse branch](https://github.com/DanielMellen-University/Neuron/tree/feat/synapse-gguf). From the Synapse checkout on Linux, with Clang, Ninja and CMake installed:
+
+```sh
+demo_dir=$(mktemp -d)
+git clone --branch feat/synapse-gguf https://github.com/DanielMellen-University/Neuron.git "$demo_dir/neuron"
+cmake -S "$demo_dir/neuron" -B "$demo_dir/neuron/build" -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DNEURON_WERROR=ON
+cmake --build "$demo_dir/neuron/build" -j 4
+
+cargo build --workspace --release --examples --bins --locked -j 4
+for i in $(seq 1 512); do printf '%s\n' 'hello world'; done > "$demo_dir/corpus.txt"
+RAYON_NUM_THREADS=4 target/release/synapse train "$demo_dir/corpus.txt" "$demo_dir/model.syn" --steps 12 --eval-every 12 --seed 47
+target/release/synapse export "$demo_dir/model.syn" "$demo_dir/model.gguf"
+RAYON_NUM_THREADS=4 NEURON_ISA=scalar target/release/examples/neuron_parity \
+  "$demo_dir/neuron/build/neuron" "$demo_dir/model.syn" "$demo_dir/model.gguf"
+```
+
+The check uses the fixed token sequence `[104, 101, 108, 108, 111, 32]` (the bytes of `hello `). It verifies Neuron's token IDs and compares all 256 raw F32 logits at each of the six positions. Each logit must be finite and have an absolute error of at most `1e-4`. Neuron evaluates each prefix with its normal KV cache. On a supported CPU, repeat with `NEURON_ISA=avx2` or `NEURON_ISA=avx512`.
+
+To generate five new bytes in Neuron with the same exported model:
+
+```sh
+"$demo_dir/neuron/build/neuron" run -m "$demo_dir/model.gguf" -p 'hello ' -n 5 --greedy
+```
+
+On the 12-update fixture, the scalar, AVX2 and AVX-512 Neuron kernels each matched all 1,536 logits. The maximum absolute error for each kernel was `2.384e-6` against the `1e-4` bound.
