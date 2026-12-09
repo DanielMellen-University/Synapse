@@ -60,12 +60,28 @@ impl Tensor {
             let columns = shape[shape.len() - 1];
             let left = row_major_data(self);
             let right = row_major_data(right);
-            for ((output, left), right) in data
-                .chunks_exact_mut(rows * columns)
-                .zip(left.chunks_exact(rows * depth))
-                .zip(right.chunks_exact(depth * columns))
+            let matrix_len = rows * columns;
+            let batches = len / matrix_len;
+            // Attention usually has many small independent matrices. Give a
+            // worker an entire matrix instead of starting a job for each row tile.
+            if batches >= rayon::current_num_threads().max(2)
+                && rows <= 2 * ROW_BLOCK
+                && len.saturating_mul(depth) >= 128 * 1024
             {
-                multiply_matrix(output, left, right, depth, columns, kernel);
+                data.par_chunks_exact_mut(matrix_len)
+                    .zip(left.par_chunks_exact(rows * depth))
+                    .zip(right.par_chunks_exact(depth * columns))
+                    .for_each(|((output, left), right)| {
+                        multiply_row_block(output, left, right, depth, columns, kernel);
+                    });
+            } else {
+                for ((output, left), right) in data
+                    .chunks_exact_mut(matrix_len)
+                    .zip(left.chunks_exact(rows * depth))
+                    .zip(right.chunks_exact(depth * columns))
+                {
+                    multiply_matrix(output, left, right, depth, columns, kernel);
+                }
             }
         }
         Ok(Self::from_dense_parts(shape, strides, data))
@@ -191,7 +207,7 @@ fn multiply_matrix(
     columns: usize,
     kernel: Kernel,
 ) {
-    if output.len() / columns <= ROW_BLOCK {
+    if output.len() / columns <= ROW_BLOCK || output.len().saturating_mul(depth) < 128 * 1024 {
         multiply_row_block(output, left, right, depth, columns, kernel);
     } else {
         output
