@@ -5,6 +5,7 @@ mod cross_entropy;
 mod elementwise;
 mod gather;
 mod gradcheck;
+mod heads;
 mod mask;
 mod matmul;
 mod reduction;
@@ -48,6 +49,10 @@ pub enum TensorError {
     FeatureShape { features: usize, shape: Vec<usize> },
     /// LayerNorm epsilon must be finite and positive.
     InvalidEpsilon,
+    /// The operation requires a specific rank.
+    Rank { expected: usize, actual: usize },
+    /// The model width must be a nonzero multiple of the nonzero head count.
+    HeadCount { features: usize, heads: usize },
     /// An index has the wrong rank or a component is out of bounds.
     InvalidIndex {
         index: Vec<usize>,
@@ -117,6 +122,11 @@ impl fmt::Display for TensorError {
                 )
             }
             Self::InvalidEpsilon => f.write_str("epsilon must be finite and positive"),
+            Self::Rank { expected, actual } => write!(f, "expected rank {expected}, got {actual}"),
+            Self::HeadCount { features, heads } => write!(
+                f,
+                "feature width {features} must be a nonzero multiple of head count {heads}"
+            ),
             Self::InvalidIndex { index, shape } => {
                 write!(f, "index {index:?} is invalid for shape {shape:?}")
             }
