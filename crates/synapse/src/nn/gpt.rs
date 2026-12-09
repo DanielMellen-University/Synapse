@@ -18,6 +18,30 @@ pub struct GptConfig {
 }
 
 impl GptConfig {
+    /// Counts the trainable scalar values, including biases and normalization.
+    pub fn parameter_count(self) -> Result<usize, TensorError> {
+        let hidden = self.mlp_width()?;
+        let width = self.d_model;
+        let count = || {
+            let vocab_tables = if self.tie_embeddings { 1 } else { 2 };
+            let embedding_rows = self
+                .vocab_size
+                .checked_mul(vocab_tables)?
+                .checked_add(self.context_length)?;
+            let outside_blocks = embedding_rows.checked_add(2)?.checked_mul(width)?;
+            let attention_weights = width.checked_mul(width)?.checked_mul(4)?;
+            let mlp_weights = width.checked_mul(hidden)?.checked_mul(2)?;
+            let block_biases_and_norms = width.checked_mul(9)?.checked_add(hidden)?;
+            let block = attention_weights
+                .checked_add(mlp_weights)?
+                .checked_add(block_biases_and_norms)?;
+            outside_blocks.checked_add(block.checked_mul(self.layers)?)
+        };
+        count().ok_or(TensorError::InvalidGptConfig {
+            message: "parameter count exceeds usize",
+        })
+    }
+
     fn mlp_width(self) -> Result<usize, TensorError> {
         if self.d_model == 0 || self.heads == 0 || !self.d_model.is_multiple_of(self.heads) {
             return Err(TensorError::HeadCount {
@@ -254,6 +278,27 @@ mod tests {
             mlp_ratio: 2,
             tie_embeddings: false,
         }
+    }
+
+    #[test]
+    fn counts_registered_scalars_for_tied_and_untied_models() {
+        for tie_embeddings in [false, true] {
+            let config = GptConfig {
+                tie_embeddings,
+                ..config()
+            };
+            let model = Gpt::new(config, 5).unwrap();
+            let count: usize = model.parameters().iter().map(|p| p.tensor().len()).sum();
+            assert_eq!(config.parameter_count().unwrap(), count);
+        }
+        assert!(
+            GptConfig {
+                layers: usize::MAX,
+                ..config()
+            }
+            .parameter_count()
+            .is_err()
+        );
     }
 
     #[test]
