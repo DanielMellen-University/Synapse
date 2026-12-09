@@ -55,15 +55,12 @@ impl Checkpoint {
         for (name, parameter) in model.named_parameters_mut() {
             let (shape, len) = read_parameter(&mut reader, parameter)?;
             if completed_steps != 0 {
-                let step = read_u64(&mut reader)?;
-                if step != completed_steps {
-                    return Err(invalid("inconsistent checkpoint AdamW step count").into());
-                }
+                check_optimizer_step(&mut reader, completed_steps)?;
                 state.insert(
                     name,
                     AdamWParameterState {
                         shape,
-                        step,
+                        step: completed_steps,
                         first_moment: read_moments(&mut reader, len)?,
                         second_moment: read_moments(&mut reader, len)?,
                     },
@@ -82,6 +79,44 @@ impl Checkpoint {
             sampler_state,
             corpus_fingerprint,
         })
+    }
+
+    /// Reads the GPT weights without loading the optimizer moments into memory.
+    pub fn load_model(path: impl AsRef<Path>) -> Result<Gpt, TrainError> {
+        let file = File::open(path)?;
+        let file_size = file.metadata()?.len();
+        let mut reader = BufReader::new(file);
+        let Header {
+            model_config,
+            completed_steps,
+            ..
+        } = read_header(&mut reader)?;
+        validate_model_size(
+            reader.stream_position()?,
+            file_size,
+            model_config,
+            completed_steps,
+        )?;
+
+        let mut model = Gpt::new(model_config, 0)?;
+        for parameter in model.parameters_mut() {
+            let (_, len) = read_parameter(&mut reader, parameter)?;
+            if completed_steps != 0 {
+                check_optimizer_step(&mut reader, completed_steps)?;
+                let bytes = i64::try_from(len)
+                    .ok()
+                    .and_then(|len| len.checked_mul(16))
+                    .ok_or_else(|| invalid("checkpoint optimizer state is too large"))?;
+                reader.seek_relative(bytes)?;
+            }
+        }
+        match reader.stream_position()?.cmp(&file_size) {
+            std::cmp::Ordering::Equal => Ok(model),
+            std::cmp::Ordering::Less => Err(invalid("unexpected trailing checkpoint data").into()),
+            std::cmp::Ordering::Greater => {
+                Err(invalid("truncated checkpoint optimizer state").into())
+            }
+        }
     }
 
     /// Releases the restored model for inference.
@@ -175,6 +210,13 @@ impl Trainer<'_> {
         }
         Ok(())
     }
+}
+
+fn check_optimizer_step(reader: &mut impl Read, expected: u64) -> io::Result<()> {
+    if read_u64(reader)? != expected {
+        return Err(invalid("inconsistent checkpoint AdamW step count"));
+    }
+    Ok(())
 }
 
 fn read_parameter(
