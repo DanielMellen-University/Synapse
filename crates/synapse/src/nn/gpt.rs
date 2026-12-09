@@ -230,13 +230,40 @@ impl Gpt {
                 let logits = self.forward(&tokens)?;
                 let values = logits.as_slice().expect("GPT returns contiguous logits");
                 let row = &values[values.len() - vocab_size..];
-                if let Some(token) = row.iter().position(|value| !value.is_finite()) {
-                    return Err(TensorError::NonFiniteLogit { token });
-                }
-                tokens.push(sampling.select(row, &mut rng));
+                tokens.push(sample_row(sampling, row, &mut rng)?);
             }
             Ok(tokens.split_off(prompt.len()))
         })
+    }
+
+    /// Generates new tokens by processing the prompt once and reusing its keys and values.
+    /// Sampling and context validation match [`Gpt::generate`].
+    pub fn generate_cached(
+        &self,
+        prompt: &[usize],
+        new_tokens: usize,
+        sampling: Sampling,
+        seed: u64,
+    ) -> Result<Vec<usize>, TensorError> {
+        sampling.validate(self.config.vocab_size)?;
+        self.check_generation(prompt, new_tokens)?;
+        let mut generated = Vec::with_capacity(new_tokens);
+        if new_tokens == 0 {
+            return Ok(generated);
+        }
+        let mut rng = SplitMix64(seed);
+        let mut cache = self.new_cache();
+        let mut logits = self.forward_cached(prompt, &mut cache)?;
+        let vocab_size = self.config.vocab_size;
+        for step in 0..new_tokens {
+            let values = logits.as_slice().expect("GPT returns contiguous logits");
+            let token = sample_row(sampling, &values[values.len() - vocab_size..], &mut rng)?;
+            generated.push(token);
+            if step + 1 < new_tokens {
+                logits = self.forward_cached(&[token], &mut cache)?;
+            }
+        }
+        Ok(generated)
     }
 
     /// Returns `[batch, sequence, vocab_size]` logits for row-major token IDs.
@@ -300,6 +327,17 @@ impl Gpt {
         }
         Ok(())
     }
+}
+
+fn sample_row(
+    sampling: Sampling,
+    logits: &[f32],
+    rng: &mut SplitMix64,
+) -> Result<usize, TensorError> {
+    if let Some(token) = logits.iter().position(|value| !value.is_finite()) {
+        return Err(TensorError::NonFiniteLogit { token });
+    }
+    Ok(sampling.select(logits, rng))
 }
 
 impl Module<[usize]> for Gpt {

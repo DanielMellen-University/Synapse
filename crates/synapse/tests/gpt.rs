@@ -1,6 +1,6 @@
 use synapse::{
     Tensor,
-    nn::{Gpt, GptConfig, Module},
+    nn::{Gpt, GptConfig, Module, Sampling},
 };
 
 const CONFIG: GptConfig = GptConfig {
@@ -120,6 +120,43 @@ fn cached_logits_match_a_full_pass_with_multiple_append_sizes() {
         assert_close(&combined, &full);
         assert!(!first.requires_grad());
         cache.clear();
+    }
+}
+
+#[test]
+fn cached_greedy_and_seeded_continuations_match_the_full_prefix() {
+    let sampling = Sampling::Temperature {
+        temperature: 0.8,
+        top_k: Some(4),
+    };
+    for tie_embeddings in [false, true] {
+        let model = Gpt::new(
+            GptConfig {
+                vocab_size: 9,
+                context_length: 32,
+                d_model: 16,
+                heads: 4,
+                layers: 3,
+                tie_embeddings,
+                ..CONFIG
+            },
+            23,
+        )
+        .unwrap();
+        for prompt in [&[1][..], &[2, 5, 0, 8][..], &[1, 6, 0, 1, 6][..]] {
+            for sampling in [Sampling::Greedy, sampling] {
+                for count in [0, 8, 32 - prompt.len()] {
+                    assert_eq!(
+                        model.generate_cached(prompt, count, sampling, 47).unwrap(),
+                        model.generate(prompt, count, sampling, 47).unwrap()
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            model.generate_cached(&[], 0, sampling, 0),
+            Err(synapse::TensorError::EmptyPrompt)
+        );
     }
 }
 
