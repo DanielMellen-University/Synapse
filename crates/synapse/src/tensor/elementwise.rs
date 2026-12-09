@@ -132,11 +132,18 @@ impl Tensor {
 
     fn binary(&self, right: &Self, op: impl Fn(f32, f32) -> f32) -> Result<Self, TensorError> {
         if self.shape == right.shape {
-            let data = self
-                .values()
-                .zip(right.values())
-                .map(|(left, right)| op(left, right))
-                .collect();
+            let data = match (self.as_slice(), right.as_slice()) {
+                (Some(left), Some(right)) => left
+                    .iter()
+                    .zip(right)
+                    .map(|(&left, &right)| op(left, right))
+                    .collect(),
+                _ => self
+                    .values()
+                    .zip(right.values())
+                    .map(|(left, right)| op(left, right))
+                    .collect(),
+            };
             return Self::from_vec(&self.shape, data);
         }
 
