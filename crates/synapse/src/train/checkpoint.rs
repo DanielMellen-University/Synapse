@@ -10,7 +10,7 @@ use crate::{
     Tensor,
     data::{BatchSampler, TextDataset},
     file::write_atomic,
-    nn::{Gpt, GptConfig, Module},
+    nn::{Gpt, GptConfig, Module, Parameter},
     optim::{AdamW, AdamWConfig, AdamWParameterState, WarmupCosine},
 };
 
@@ -53,16 +53,7 @@ impl Checkpoint {
         let mut model = Gpt::new(model_config, 0)?;
         let mut state = BTreeMap::new();
         for (name, parameter) in model.named_parameters_mut() {
-            let tensor = parameter.tensor();
-            let shape = tensor.shape().to_vec();
-            let len = tensor.len();
-            let weights = (0..len)
-                .map(|_| read_f32(&mut reader))
-                .collect::<io::Result<Vec<_>>>()?;
-            if weights.iter().any(|value| !value.is_finite()) {
-                return Err(invalid("nonfinite checkpoint model weight").into());
-            }
-            parameter.replace(Tensor::from_vec(&shape, weights)?)?;
+            let (shape, len) = read_parameter(&mut reader, parameter)?;
             if completed_steps != 0 {
                 let step = read_u64(&mut reader)?;
                 if step != completed_steps {
@@ -184,6 +175,23 @@ impl Trainer<'_> {
         }
         Ok(())
     }
+}
+
+fn read_parameter(
+    reader: &mut impl Read,
+    parameter: &mut Parameter,
+) -> Result<(Vec<usize>, usize), TrainError> {
+    let tensor = parameter.tensor();
+    let shape = tensor.shape().to_vec();
+    let len = tensor.len();
+    let weights = (0..len)
+        .map(|_| read_f32(reader))
+        .collect::<io::Result<Vec<_>>>()?;
+    if weights.iter().any(|value| !value.is_finite()) {
+        return Err(invalid("nonfinite checkpoint model weight").into());
+    }
+    parameter.replace(Tensor::from_vec(&shape, weights)?)?;
+    Ok((shape, len))
 }
 
 fn validate_model_size(
