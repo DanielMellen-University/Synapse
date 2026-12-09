@@ -1,6 +1,10 @@
 //! HTTP/1.1 framing over standard I/O.
 
-use std::io::{self, Write};
+use std::{
+    error::Error,
+    fmt,
+    io::{self, BufRead, Write},
+};
 
 /// A response status and its standard reason phrase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +40,160 @@ impl Status {
             Self::VersionNotSupported => "505 HTTP Version Not Supported",
         }
     }
+}
+
+/// An HTTP request rejected before routing.
+#[derive(Debug)]
+pub struct RequestError {
+    pub status: Status,
+    pub message: &'static str,
+}
+
+impl RequestError {
+    fn new(status: Status, message: &'static str) -> Self {
+        Self { status, message }
+    }
+
+    fn bad(message: &'static str) -> Self {
+        Self::new(Status::BadRequest, message)
+    }
+}
+
+impl fmt::Display for RequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message)
+    }
+}
+
+impl Error for RequestError {}
+
+impl From<io::Error> for RequestError {
+    fn from(error: io::Error) -> Self {
+        if matches!(
+            error.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        ) {
+            return Self::new(Status::RequestTimeout, "request timed out");
+        }
+        Self::bad("incomplete HTTP request")
+    }
+}
+
+/// An HTTP request using origin-form request targets.
+#[derive(Debug)]
+pub struct Request {
+    pub method: String,
+    pub target: String,
+    headers: Vec<(String, String)>,
+}
+
+impl Request {
+    /// Parses one request head. A clean EOF before a new request returns `None`.
+    pub fn read(reader: &mut impl BufRead) -> Result<Option<Self>, RequestError> {
+        let mut remaining = 16 * 1024;
+        let Some(line) = read_line(reader, &mut remaining)? else {
+            return Ok(None);
+        };
+        let line =
+            std::str::from_utf8(&line).map_err(|_| RequestError::bad("invalid request line"))?;
+        let mut words = line.split(' ');
+        let (Some(method), Some(target), Some(version), None) =
+            (words.next(), words.next(), words.next(), words.next())
+        else {
+            return Err(RequestError::bad("invalid request line"));
+        };
+        if !is_token(method)
+            || !target.starts_with('/')
+            || !target
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() && byte != b'#')
+        {
+            return Err(RequestError::bad("invalid method or request target"));
+        }
+        if version != "HTTP/1.1" {
+            return Err(RequestError::new(
+                Status::VersionNotSupported,
+                "expected HTTP/1.1",
+            ));
+        }
+
+        let mut headers = Vec::new();
+        loop {
+            let line = read_line(reader, &mut remaining)?
+                .ok_or_else(|| RequestError::bad("incomplete request headers"))?;
+            if line.is_empty() {
+                break;
+            }
+            headers.push(parse_header(&line)?);
+        }
+        Ok(Some(Self {
+            method: method.into(),
+            target: target.into(),
+            headers,
+        }))
+    }
+
+    /// Returns the first value for a case-insensitive header name.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value.as_str()))
+    }
+}
+
+fn read_line(
+    reader: &mut impl BufRead,
+    budget: &mut usize,
+) -> Result<Option<Vec<u8>>, RequestError> {
+    let mut line = Vec::new();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return if line.is_empty() {
+                Ok(None)
+            } else {
+                Err(RequestError::bad("incomplete HTTP line"))
+            };
+        }
+        let newline = available.iter().position(|&byte| byte == b'\n');
+        let take = newline.map_or(available.len(), |offset| offset + 1);
+        *budget = budget.checked_sub(take).ok_or_else(|| {
+            RequestError::new(Status::HeadersTooLarge, "HTTP metadata exceeds byte limit")
+        })?;
+        line.extend_from_slice(&available[..take]);
+        reader.consume(take);
+        if newline.is_some() {
+            let Some(len) = line.strip_suffix(b"\r\n").map(<[u8]>::len) else {
+                return Err(RequestError::bad("HTTP lines must end with CRLF"));
+            };
+            line.truncate(len);
+            return Ok(Some(line));
+        }
+    }
+}
+
+fn is_token(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&byte))
+}
+
+fn parse_header(line: &[u8]) -> Result<(String, String), RequestError> {
+    let invalid = || RequestError::bad("malformed request header");
+    let line = std::str::from_utf8(line).map_err(|_| invalid())?;
+    let (name, value) = line.split_once(':').ok_or_else(invalid)?;
+    if !is_token(name)
+        || value
+            .bytes()
+            .any(|byte| byte.is_ascii_control() && byte != b'\t')
+    {
+        return Err(invalid());
+    }
+    Ok((
+        name.to_ascii_lowercase(),
+        value.trim_matches([' ', '\t']).into(),
+    ))
 }
 
 /// A response with a fixed-length body.
@@ -74,6 +232,26 @@ impl Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_a_request_head_and_rejects_invalid_lines() {
+        let wire = b"GET /path?key=value HTTP/1.1\r\nHost: localhost\r\nX-Value: 42 \r\n\r\n";
+        let request = Request::read(&mut &wire[..]).unwrap().unwrap();
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.target, "/path?key=value");
+        assert_eq!(request.header("x-VALUE"), Some("42"));
+        for malformed in [
+            &b"GET / HTTP/1.1\n\n"[..],
+            b"GET  / HTTP/1.1\r\n\r\n",
+            b"GET / HTTP/1.1\r\nHost : local\r\n\r\n",
+            b"GET / HTTP/1.1\r\nHost: local\0\r\n\r\n",
+        ] {
+            assert_eq!(
+                Request::read(&mut &malformed[..]).unwrap_err().status,
+                Status::BadRequest
+            );
+        }
+    }
 
     #[test]
     fn serializes_status_and_exact_byte_length() {
