@@ -25,15 +25,7 @@ impl Tensor {
         if len != 0 && depth != 0 {
             let left = row_major_data(self);
             let right = row_major_data(right);
-            if rows <= ROW_BLOCK {
-                multiply_row_block(&mut data, &left, &right, depth, columns, kernel);
-            } else {
-                data.par_chunks_mut(ROW_BLOCK * columns)
-                    .zip(left.par_chunks(ROW_BLOCK * depth))
-                    .for_each(|(output, left)| {
-                        multiply_row_block(output, left, &right, depth, columns, kernel)
-                    });
-            }
+            multiply_matrix(&mut data, &left, &right, depth, columns, kernel);
         }
         Ok(Self::from_dense_parts(&shape, strides, data))
     }
@@ -93,6 +85,26 @@ fn row_major_data(tensor: &Tensor) -> Cow<'_, [f32]> {
     match tensor.as_slice() {
         Some(values) => Cow::Borrowed(values),
         None => Cow::Owned(tensor.to_vec()),
+    }
+}
+
+fn multiply_matrix(
+    output: &mut [f32],
+    left: &[f32],
+    right: &[f32],
+    depth: usize,
+    columns: usize,
+    kernel: Kernel,
+) {
+    if output.len() / columns <= ROW_BLOCK {
+        multiply_row_block(output, left, right, depth, columns, kernel);
+    } else {
+        output
+            .par_chunks_mut(ROW_BLOCK * columns)
+            .zip(left.par_chunks(ROW_BLOCK * depth))
+            .for_each(|(output, left)| {
+                multiply_row_block(output, left, right, depth, columns, kernel);
+            });
     }
 }
 
