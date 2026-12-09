@@ -4,7 +4,10 @@ use std::{
     error::Error,
     fmt, io,
     num::NonZeroUsize,
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -65,6 +68,22 @@ impl Default for EngineLimits {
     }
 }
 
+/// A snapshot of the scheduler at a token-step boundary.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct Stats {
+    pub queue_depth: usize,
+    pub active_batch_size: usize,
+    pub generated_tokens: u64,
+    pub tokens_per_second: f64,
+}
+
+#[derive(Default)]
+struct Counters {
+    queued: usize,
+    active: usize,
+    generated: u64,
+}
+
 /// A lightweight handle used by callers to queue generation requests.
 #[derive(Clone)]
 pub struct Engine {
@@ -72,6 +91,8 @@ pub struct Engine {
     config: GptConfig,
     max_tokens: usize,
     timeout: Duration,
+    counters: Arc<Mutex<Counters>>,
+    started: Instant,
 }
 
 impl Engine {
@@ -101,6 +122,8 @@ impl Engine {
             ));
         }
         let (sender, receiver) = mpsc::sync_channel(limits.queue_size.get());
+        let counters = Arc::new(Mutex::new(Counters::default()));
+        let worker_counters = Arc::clone(&counters);
         let worker = thread::Builder::new()
             .name("axon-inference".into())
             .spawn(move || {
@@ -109,7 +132,7 @@ impl Engine {
                     active: Vec::new(),
                     free: Vec::new(),
                 }
-                .run(receiver, limits.batch_size.get());
+                .run(receiver, limits.batch_size.get(), &worker_counters);
             })?;
         Ok((
             Self {
@@ -117,9 +140,23 @@ impl Engine {
                 config,
                 max_tokens: limits.max_tokens,
                 timeout: limits.timeout,
+                counters,
+                started: Instant::now(),
             },
             worker,
         ))
+    }
+
+    /// Reports queue and generation totals with throughput since worker startup.
+    pub fn stats(&self) -> Stats {
+        let counters = self.counters.lock().expect("scheduler counters");
+        let elapsed = self.started.elapsed().as_secs_f64().max(f64::EPSILON);
+        Stats {
+            queue_depth: counters.queued,
+            active_batch_size: counters.active,
+            generated_tokens: counters.generated,
+            tokens_per_second: counters.generated as f64 / elapsed,
+        }
     }
 
     /// Validates a request and queues it without blocking on capacity.
@@ -146,10 +183,12 @@ impl Engine {
                 remaining,
                 output,
             };
+            let mut counters = self.counters.lock().expect("scheduler counters");
             self.sender.try_send(job).map_err(|error| match error {
                 TrySendError::Full(_) => GenerateError::QueueFull,
                 TrySendError::Disconnected(_) => GenerateError::Stopped,
             })?;
+            counters.queued += 1;
         }
         Ok(Ticket {
             events,
@@ -222,8 +261,9 @@ struct Batch {
 }
 
 impl Batch {
-    fn run(mut self, queue: Receiver<Waiting>, capacity: usize) {
+    fn run(mut self, queue: Receiver<Waiting>, capacity: usize, counters: &Mutex<Counters>) {
         loop {
+            let before = self.active.len();
             if self.active.is_empty() {
                 let Ok(job) = queue.recv() else {
                     return;
@@ -236,7 +276,12 @@ impl Batch {
                 };
                 self.admit(job);
             }
-            self.step();
+            {
+                let mut counts = counters.lock().expect("scheduler counters");
+                counts.queued -= self.active.len() - before;
+                counts.active = self.active.len();
+            }
+            self.step(counters);
         }
     }
 
@@ -250,7 +295,7 @@ impl Batch {
         });
     }
 
-    fn step(&mut self) {
+    fn step(&mut self, counters: &Mutex<Counters>) {
         let mut segments: Vec<_> = self
             .active
             .iter_mut()
@@ -258,6 +303,7 @@ impl Batch {
             .collect();
         let vocab_size = self.model.config().vocab_size;
         let logits = self.model.gpt().forward_cached_batch(&mut segments);
+        let mut counts = counters.lock().expect("scheduler counters");
         let mut offset = 0;
         let mut index = 0;
         while index < self.active.len() {
@@ -269,6 +315,9 @@ impl Batch {
             });
             let next = token.as_ref().ok().copied();
             let delivered = job.output.send(token).is_ok();
+            if delivered && next.is_some() {
+                counts.generated = counts.generated.saturating_add(1);
+            }
             job.remaining -= 1;
             if let Some(token) = next.filter(|_| delivered && job.remaining != 0) {
                 job.input.clear();
@@ -280,6 +329,7 @@ impl Batch {
                 self.free.push(cache);
             }
         }
+        counts.active = self.active.len();
     }
 }
 
@@ -333,15 +383,16 @@ mod tests {
             free: Vec::new(),
         };
         let (first, _ticket) = job(&[94, 17, 66, 5], 1);
+        let counters = Mutex::new(Counters::default());
         batch.admit(first);
-        batch.step();
+        batch.step(&counters);
         assert_eq!(batch.free.len(), 1);
         let (second, ticket) = job(&[23, 57, 9], 2);
         batch.admit(second);
         assert!(batch.free.is_empty());
         assert!(batch.active[0].cache.is_empty());
-        batch.step();
-        batch.step();
+        batch.step(&counters);
+        batch.step(&counters);
         assert_eq!(ticket.finish().unwrap().token_ids, expected);
         assert_eq!(batch.free.len(), 1);
     }
@@ -359,8 +410,9 @@ mod tests {
             free: Vec::new(),
         };
         let (first, mut first_tokens) = job(&first_prompt, 4);
+        let counters = Mutex::new(Counters::default());
         batch.admit(first);
-        batch.step();
+        batch.step(&counters);
         assert_eq!(
             first_tokens.events.try_recv().unwrap().unwrap(),
             first_expected[0]
@@ -369,7 +421,7 @@ mod tests {
 
         let (second, mut second_tokens) = job(&second_prompt, 2);
         batch.admit(second);
-        batch.step();
+        batch.step(&counters);
         assert_eq!(
             first_tokens.events.try_recv().unwrap().unwrap(),
             first_expected[1]
@@ -380,10 +432,13 @@ mod tests {
         );
         first_tokens.remaining -= 1;
         second_tokens.remaining -= 1;
-        batch.step();
+        batch.step(&counters);
         assert_eq!(batch.active.len(), 1);
-        batch.step();
+        batch.step(&counters);
         assert!(batch.active.is_empty());
+        let counts = counters.lock().unwrap();
+        assert_eq!(counts.active, 0);
+        assert_eq!(counts.generated, 6);
         assert_eq!(
             first_tokens.finish().unwrap().token_ids,
             first_expected[2..]
