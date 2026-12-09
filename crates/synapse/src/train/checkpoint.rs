@@ -34,44 +34,14 @@ impl Checkpoint {
         let file = File::open(path)?;
         let file_size = file.metadata()?.len();
         let mut reader = BufReader::new(file);
-        if &read_bytes(&mut reader)? != MAGIC
-            || u32::from_le_bytes(read_bytes(&mut reader)?) != VERSION
-        {
-            return Err(invalid("unsupported Synapse checkpoint header").into());
-        }
-        let model_config = GptConfig {
-            vocab_size: read_size(&mut reader)?,
-            context_length: read_size(&mut reader)?,
-            d_model: read_size(&mut reader)?,
-            heads: read_size(&mut reader)?,
-            layers: read_size(&mut reader)?,
-            mlp_ratio: read_size(&mut reader)?,
-            tie_embeddings: match read_bytes::<1>(&mut reader)? {
-                [0] => false,
-                [1] => true,
-                _ => return Err(invalid("invalid checkpoint embedding tie flag").into()),
-            },
-        };
-        let config = TrainConfig {
-            batch_size: read_size(&mut reader)?,
-            accumulation_steps: read_size(&mut reader)?,
-            max_grad_norm: read_f32(&mut reader)?,
-            schedule: WarmupCosine::new(
-                read_f32(&mut reader)?,
-                read_f32(&mut reader)?,
-                read_u64(&mut reader)?,
-                read_u64(&mut reader)?,
-            )?,
-        };
-        let optimizer_config = AdamWConfig {
-            learning_rate: read_f32(&mut reader)?,
-            betas: (read_f32(&mut reader)?, read_f32(&mut reader)?),
-            eps: read_f32(&mut reader)?,
-            weight_decay: read_f32(&mut reader)?,
-        };
-        let completed_steps = read_u64(&mut reader)?;
-        let sampler_state = read_u64(&mut reader)?;
-        let corpus_fingerprint = read_u64(&mut reader)?;
+        let Header {
+            model_config,
+            config,
+            optimizer_config,
+            completed_steps,
+            sampler_state,
+            corpus_fingerprint,
+        } = read_header(&mut reader)?;
 
         // Reject sizes inconsistent with the file before allocating a model.
         let remaining = file_size.saturating_sub(reader.stream_position()?);
@@ -217,6 +187,63 @@ impl Trainer<'_> {
         }
         Ok(())
     }
+}
+
+struct Header {
+    model_config: GptConfig,
+    config: TrainConfig,
+    optimizer_config: AdamWConfig,
+    completed_steps: u64,
+    sampler_state: u64,
+    corpus_fingerprint: u64,
+}
+
+fn read_header(reader: &mut impl Read) -> Result<Header, TrainError> {
+    if &read_bytes(reader)? != MAGIC || u32::from_le_bytes(read_bytes(reader)?) != VERSION {
+        return Err(invalid("unsupported Synapse checkpoint header").into());
+    }
+    let model_config = GptConfig {
+        vocab_size: read_size(reader)?,
+        context_length: read_size(reader)?,
+        d_model: read_size(reader)?,
+        heads: read_size(reader)?,
+        layers: read_size(reader)?,
+        mlp_ratio: read_size(reader)?,
+        tie_embeddings: match read_bytes::<1>(reader)? {
+            [0] => false,
+            [1] => true,
+            _ => return Err(invalid("invalid checkpoint embedding tie flag").into()),
+        },
+    };
+    let config = TrainConfig {
+        batch_size: read_size(reader)?,
+        accumulation_steps: read_size(reader)?,
+        max_grad_norm: read_f32(reader)?,
+        schedule: WarmupCosine::new(
+            read_f32(reader)?,
+            read_f32(reader)?,
+            read_u64(reader)?,
+            read_u64(reader)?,
+        )?,
+    };
+    let optimizer_config = AdamWConfig {
+        learning_rate: read_f32(reader)?,
+        betas: (read_f32(reader)?, read_f32(reader)?),
+        eps: read_f32(reader)?,
+        weight_decay: read_f32(reader)?,
+    };
+    let completed_steps = read_u64(reader)?;
+    let sampler_state = read_u64(reader)?;
+    let corpus_fingerprint = read_u64(reader)?;
+
+    Ok(Header {
+        model_config,
+        config,
+        optimizer_config,
+        completed_steps,
+        sampler_state,
+        corpus_fingerprint,
+    })
 }
 
 fn invalid(message: &'static str) -> io::Error {
