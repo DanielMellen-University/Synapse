@@ -1,5 +1,5 @@
-use super::init::SplitMix64;
 use crate::TensorError;
+use crate::rng::SplitMix64;
 
 /// How GPT selects a token from the final row of logits.
 #[derive(Clone, Copy, Debug, PartialEq)]

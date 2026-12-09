@@ -1,17 +1,4 @@
-use crate::{Tensor, TensorError};
-
-#[derive(Debug)]
-pub(super) struct SplitMix64(pub(super) u64);
-
-impl SplitMix64 {
-    pub(super) fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut bits = self.0;
-        bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        bits ^ (bits >> 31)
-    }
-}
+use crate::{Tensor, TensorError, rng::SplitMix64};
 
 pub(super) fn uniform(shape: &[usize], bound: f32, seed: u64) -> Result<Tensor, TensorError> {
     let mut rng = SplitMix64(seed);

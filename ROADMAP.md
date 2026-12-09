@@ -22,7 +22,7 @@ Done when numerically stable cross-entropy, SGD, and AdamW pass reference checks
 
 Done when multi-head causal self-attention and a GPT forward and backward pass match a fixed fixture and future tokens cannot affect earlier logits.
 
-## M6. CPU training loop
+## M6. CPU training loop (done)
 
 Done when a repeatable run trains a 1M to 10M parameter GPT on a small text corpus, logs training and validation loss, resumes from a checkpoint, and generates a sample.
 

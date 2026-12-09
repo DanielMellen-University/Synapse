@@ -69,6 +69,36 @@ impl AdamW {
         })
     }
 
+    /// Restores an optimizer from its configuration and named moment buffers.
+    pub fn from_state(
+        config: AdamWConfig,
+        state: BTreeMap<String, AdamWParameterState>,
+    ) -> Result<Self, OptimizerError> {
+        let mut optimizer = Self::new(config)?;
+        for (name, parameter) in &state {
+            let elements = parameter
+                .shape
+                .iter()
+                .try_fold(1usize, |count, &dim| count.checked_mul(dim));
+            if parameter.step == 0
+                || elements != Some(parameter.first_moment.len())
+                || elements != Some(parameter.second_moment.len())
+                || parameter
+                    .first_moment
+                    .iter()
+                    .any(|value| !value.is_finite())
+                || parameter
+                    .second_moment
+                    .iter()
+                    .any(|value| !value.is_finite() || *value < 0.0)
+            {
+                return Err(OptimizerError::InvalidState { name: name.clone() });
+            }
+        }
+        optimizer.state = state;
+        Ok(optimizer)
+    }
+
     /// Returns the current configuration.
     pub fn config(&self) -> AdamWConfig {
         self.config
@@ -141,5 +171,49 @@ impl Optimizer for AdamW {
             replace_values(parameter, values);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restores_and_validates_named_moments() {
+        let config = AdamWConfig::default();
+        let parameter = AdamWParameterState {
+            shape: vec![2],
+            step: 3,
+            first_moment: vec![-0.1, 0.2],
+            second_moment: vec![0.01, 0.04],
+        };
+        let state = BTreeMap::from([("weight".into(), parameter.clone())]);
+        let restored = AdamW::from_state(config, state.clone()).unwrap();
+        assert_eq!(restored.config(), config);
+        assert_eq!(restored.state(), &state);
+
+        for invalid in [
+            AdamWParameterState {
+                step: 0,
+                ..parameter.clone()
+            },
+            AdamWParameterState {
+                shape: vec![3],
+                ..parameter.clone()
+            },
+            AdamWParameterState {
+                first_moment: vec![f64::NAN, 0.0],
+                ..parameter.clone()
+            },
+            AdamWParameterState {
+                second_moment: vec![-1.0, 0.0],
+                ..parameter.clone()
+            },
+        ] {
+            assert!(matches!(
+                AdamW::from_state(config, BTreeMap::from([("weight".into(), invalid)])),
+                Err(OptimizerError::InvalidState { name }) if name == "weight"
+            ));
+        }
     }
 }
