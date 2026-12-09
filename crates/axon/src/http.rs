@@ -208,8 +208,14 @@ impl Request {
     }
 
     /// Parses a request body as JSON into the requested type.
-    pub fn json<T: serde::de::DeserializeOwned>(&self) -> serde_json::Result<T> {
-        serde_json::from_slice(&self.body)
+    pub fn json<T: serde::de::DeserializeOwned>(&self) -> Result<T, Response> {
+        serde_json::from_slice(&self.body).map_err(|error| {
+            Response::error(
+                Status::BadRequest,
+                "invalid_json",
+                format!("invalid JSON body: {error}"),
+            )
+        })
     }
 
     /// Returns whether the client requested closure after this response.
@@ -356,6 +362,29 @@ impl Response {
         })
     }
 
+    /// Constructs the shared JSON error envelope.
+    pub fn error(status: Status, code: &str, message: impl AsRef<str>) -> Self {
+        #[derive(serde::Serialize)]
+        struct Envelope<'a> {
+            error: ErrorBody<'a>,
+        }
+        #[derive(serde::Serialize)]
+        struct ErrorBody<'a> {
+            code: &'a str,
+            message: &'a str,
+        }
+        Self::json(
+            status,
+            &Envelope {
+                error: ErrorBody {
+                    code,
+                    message: message.as_ref(),
+                },
+            },
+        )
+        .expect("string error messages are JSON serializable")
+    }
+
     /// Writes the status, headers, and body on the same stream.
     pub fn write(&self, writer: &mut impl Write, close: bool) -> io::Result<()> {
         let connection = if close { "close" } else { "keep-alive" };
@@ -418,7 +447,8 @@ pub fn serve_connection(
             Ok(Some(request)) => request,
             Ok(None) => return Ok(()),
             Err(error) => {
-                return Response::text(error.status, error.message).write(&mut stream, true);
+                return Response::error(error.status, "http_request", error.message)
+                    .write(&mut stream, true);
             }
         };
         let close = request.wants_close();
@@ -546,6 +576,22 @@ mod tests {
         );
         let request = Request::read(&mut request.as_bytes()).unwrap().unwrap();
         assert_eq!(request.json::<Payload>().unwrap(), value);
+    }
+
+    #[test]
+    fn broken_json_returns_a_readable_error_response() {
+        let mut wire = &b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\n{"[..];
+        let request = Request::read(&mut wire).unwrap().unwrap();
+        let response = request.json::<serde_json::Value>().unwrap_err();
+        assert_eq!(response.status, Status::BadRequest);
+        let error: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(error["error"]["code"], "invalid_json");
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("line 1")
+        );
     }
 
     #[test]
