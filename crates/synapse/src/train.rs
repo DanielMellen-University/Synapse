@@ -6,6 +6,7 @@ use crate::{
     Tensor, TensorError,
     data::{BatchSampler, ByteTokenizer, Split, TextDataset, window_count},
     nn::{Gpt, Module, cross_entropy},
+    no_grad,
     optim::{AdamW, AdamWConfig, Optimizer, OptimizerError, WarmupCosine, clip_grad_norm},
 };
 
@@ -159,6 +160,25 @@ impl<'a> Trainer<'a> {
             loss: loss / accumulation as f64,
             learning_rate,
             tokens_per_second: tokens as f64 / elapsed,
+        })
+    }
+
+    /// Averages a seeded set of held-out batches without modifying training state.
+    pub fn validation_loss(&self, batches: usize, seed: u64) -> Result<f64, TrainError> {
+        if batches == 0 {
+            return Err(TrainError::InvalidConfig(
+                "validation needs at least one batch",
+            ));
+        }
+        let mut sampler = BatchSampler::new(seed);
+        no_grad(|| {
+            let mut total = 0.0;
+            for _ in 0..batches {
+                total += f64::from(loss_value(
+                    &self.batch_loss(Split::Validation, &mut sampler)?,
+                )?);
+            }
+            Ok(total / batches as f64)
         })
     }
 
