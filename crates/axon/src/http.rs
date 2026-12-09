@@ -3,7 +3,8 @@
 use std::{
     error::Error,
     fmt,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, BufReader, Write},
+    net::TcpStream,
 };
 
 /// A response status and its standard reason phrase.
@@ -292,6 +293,28 @@ impl Response {
         )?;
         writer.write_all(&self.body)?;
         writer.flush()
+    }
+}
+
+/// Serves requests on one socket until EOF, a request error, or a close directive.
+pub fn serve_connection(
+    mut stream: TcpStream,
+    handle: impl Fn(Request) -> Response,
+) -> io::Result<()> {
+    let mut input = BufReader::new(stream.try_clone()?);
+    loop {
+        let request = match Request::read(&mut input) {
+            Ok(Some(request)) => request,
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                return Response::text(error.status, error.message).write(&mut stream, true);
+            }
+        };
+        let close = request.wants_close();
+        handle(request).write(&mut stream, close)?;
+        if close {
+            return Ok(());
+        }
     }
 }
 
