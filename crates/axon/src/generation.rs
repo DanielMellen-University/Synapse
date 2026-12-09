@@ -1,7 +1,10 @@
 //! Generation requests and response data.
 
 use serde::{Deserialize, Serialize};
-use synapse::{TensorError, nn::GptConfig};
+use synapse::{
+    TensorError,
+    nn::{GptConfig, Sampling},
+};
 
 use crate::tokenizer;
 
@@ -15,10 +18,25 @@ pub struct GenerateRequest {
     #[serde(default)]
     pub seed: u64,
     #[serde(default)]
+    pub temperature: Option<f32>,
+    #[serde(default)]
+    pub top_k: Option<usize>,
+    #[serde(default)]
     pub stream: bool,
 }
 
 impl GenerateRequest {
+    /// Selects the same sampling mode that Synapse generation uses.
+    pub fn sampling(&self) -> Sampling {
+        match (self.temperature, self.top_k) {
+            (None, None) => Sampling::Greedy,
+            (temperature, top_k) => Sampling::Temperature {
+                temperature: temperature.unwrap_or(1.0),
+                top_k,
+            },
+        }
+    }
+
     /// Tokenizes a nonempty prompt and checks the total context length.
     pub fn prompt_tokens(&self, config: GptConfig) -> Result<Vec<usize>, TensorError> {
         if self.prompt.is_empty() {

@@ -11,7 +11,7 @@ use std::{
 use synapse::{
     TensorError,
     data::ByteTokenizer,
-    nn::{GptCache, GptConfig, Sampling, TokenSampler},
+    nn::{GptCache, GptConfig, TokenSampler},
 };
 
 use crate::{
@@ -80,7 +80,7 @@ impl Engine {
         let input = request
             .prompt_tokens(self.config)
             .map_err(GenerateError::Invalid)?;
-        let sampler = TokenSampler::new(Sampling::Greedy, self.config.vocab_size, request.seed)
+        let sampler = TokenSampler::new(request.sampling(), self.config.vocab_size, request.seed)
             .map_err(GenerateError::Invalid)?;
         let (output, events) = mpsc::channel();
         let remaining = request.max_tokens;
@@ -219,7 +219,7 @@ impl Batch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use synapse::nn::Gpt;
+    use synapse::nn::{Gpt, Sampling};
 
     const CONFIG: GptConfig = GptConfig {
         vocab_size: 256,
