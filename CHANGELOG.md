@@ -31,3 +31,13 @@
 
 - Added byte tokenization, seeded batches, held-out validation and gradient accumulation.
 - Added the `train` and `sample` commands and checkpoints that preserve model weights, optimizer state, schedule and batch RNG for exact same-machine resume.
+
+### M7. CPU kernel performance
+
+- Improved matrix packing, AVX-512, AVX2 and scalar tiles, and dense training operations.
+- Added CPU training and matrix benchmarks plus parity checks across the available runtime kernels. See [CPU benchmarks](docs/benchmarks.md).
+
+### M8. Neuron export
+
+- Added `synapse export` and a Rust API for publishing F32 GGUF weights from a byte GPT.
+- Verified fixed-prompt logits against Neuron and documented the tolerance and reproduction commands. See [Neuron export](docs/neuron-export.md).
