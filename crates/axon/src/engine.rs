@@ -68,6 +68,7 @@ impl Engine {
                 Batch {
                     model,
                     active: Vec::new(),
+                    free: Vec::new(),
                 }
                 .run(receiver, batch_size.get());
             })?;
@@ -150,6 +151,7 @@ struct Active {
 struct Batch {
     model: Model,
     active: Vec<Active>,
+    free: Vec<GptCache>,
 }
 
 impl Batch {
@@ -174,7 +176,10 @@ impl Batch {
     fn admit(&mut self, job: Waiting) {
         self.active.push(Active {
             job,
-            cache: self.model.gpt().new_cache(),
+            cache: self
+                .free
+                .pop()
+                .unwrap_or_else(|| self.model.gpt().new_cache()),
         });
     }
 
@@ -187,8 +192,9 @@ impl Batch {
         let vocab_size = self.model.config().vocab_size;
         let logits = self.model.gpt().forward_cached_batch(&mut segments);
         let mut offset = 0;
-        self.active.retain_mut(|active| {
-            let job = &mut active.job;
+        let mut index = 0;
+        while index < self.active.len() {
+            let job = &mut self.active[index].job;
             offset += job.input.len() * vocab_size;
             let token = logits.as_ref().map_err(Clone::clone).and_then(|logits| {
                 let rows = logits.as_slice().expect("dense GPT logits");
@@ -200,11 +206,13 @@ impl Batch {
             if let Some(token) = next.filter(|_| delivered && job.remaining != 0) {
                 job.input.clear();
                 job.input.push(token);
-                true
+                index += 1;
             } else {
-                false
+                let mut cache = self.active.remove(index).cache;
+                cache.clear();
+                self.free.push(cache);
             }
-        });
+        }
     }
 }
 
@@ -237,6 +245,29 @@ mod tests {
     }
 
     #[test]
+    fn reuses_a_finished_slot_without_appending_to_its_old_history() {
+        let gpt = Gpt::new(CONFIG, 19).unwrap();
+        let expected = gpt.generate_greedy(&[23, 57, 9], 2).unwrap();
+        let mut batch = Batch {
+            model: Model::from_gpt(gpt),
+            active: Vec::new(),
+            free: Vec::new(),
+        };
+        let (first, _ticket) = job(&[94, 17, 66, 5], 1);
+        batch.admit(first);
+        batch.step();
+        assert_eq!(batch.free.len(), 1);
+        let (second, ticket) = job(&[23, 57, 9], 2);
+        batch.admit(second);
+        assert!(batch.free.is_empty());
+        assert!(batch.active[0].cache.is_empty());
+        batch.step();
+        batch.step();
+        assert_eq!(ticket.finish().unwrap().token_ids, expected);
+        assert_eq!(batch.free.len(), 1);
+    }
+
+    #[test]
     fn newly_waiting_request_runs_alongside_an_existing_sequence() {
         let gpt = Gpt::new(CONFIG, 19).unwrap();
         let first_prompt = [1, 4];
@@ -246,6 +277,7 @@ mod tests {
         let mut batch = Batch {
             model: Model::from_gpt(gpt),
             active: Vec::new(),
+            free: Vec::new(),
         };
         let (first, mut first_tokens) = job(&first_prompt, 4);
         batch.admit(first);
