@@ -25,6 +25,7 @@ done > "$demo_dir/corpus.txt"
 target_dir="${CARGO_TARGET_DIR:-target}"
 "$target_dir/release/synapse" train "$demo_dir/corpus.txt" "$demo_dir/demo.syn" \
   --steps 2 --batch-size 1
+: > "$demo_dir/server.log"
 "$target_dir/release/axon" "$demo_dir/demo.syn" 127.0.0.1:0 > "$demo_dir/server.log" &
 server_pid=$!
 
