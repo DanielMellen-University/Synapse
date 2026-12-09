@@ -1,6 +1,6 @@
 # Synapse roadmap
 
-Synapse will train a small GPT on a CPU and hand the resulting weights to Neuron for inference. The framework uses Rust, with Rayon for CPU parallelism and no machine learning libraries. Optimized kernels select AVX-512 or AVX2 at runtime on supported x86 CPUs and use scalar code on other CPUs.
+Synapse trains a small GPT on a CPU and exports weights to Neuron for inference. The framework uses Rust, with Rayon for CPU parallelism and no machine learning libraries. Optimized kernels select AVX-512 or AVX2 at runtime on supported x86 CPUs and use scalar code on other CPUs.
 
 ## M1. Tensor core (done)
 
@@ -26,10 +26,10 @@ Done when multi-head causal self-attention and a GPT forward and backward pass m
 
 Done when a repeatable run trains a 1M to 10M parameter GPT on a small text corpus, logs training and validation loss, resumes from a checkpoint, and generates a sample.
 
-## M7. CPU kernel performance
+## M7. CPU kernel performance (done)
 
-Done when benchmarks report CPU training throughput and memory use, and the hot AVX-512, AVX2, and scalar kernels pass parity checks on supported targets.
+Done when benchmarks report CPU training throughput and memory use, and the hot AVX-512, AVX2, and scalar kernels pass parity checks on supported targets. See the [benchmark workloads and measurements](docs/benchmarks.md).
 
-## M8. Neuron export
+## M8. Neuron export (done)
 
-Done when Synapse exports trained weights in a format Neuron can load and Neuron's logits for a fixed token sequence match Synapse's within a documented tolerance.
+Done when Synapse exports trained weights in a format Neuron can load and Neuron's logits for a fixed token sequence match Synapse's within a documented tolerance. See the [GGUF format and parity results](docs/neuron-export.md).
