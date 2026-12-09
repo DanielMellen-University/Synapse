@@ -152,3 +152,52 @@ fn all_tiny_gpt_parameters_pass_finite_differences() {
     )
     .unwrap();
 }
+
+#[test]
+fn tiny_gpt_memorizes_a_fixed_sequence() {
+    use synapse::{
+        nn::cross_entropy,
+        no_grad,
+        optim::{AdamW, AdamWConfig, Optimizer},
+    };
+
+    let sequence = [0, 1, 0, 1, 2, 0, 1];
+    let inputs = &sequence[..sequence.len() - 1];
+    let targets: Vec<_> = sequence[1..].iter().map(|&token| token as i64).collect();
+    let mut model = Gpt::new(
+        GptConfig {
+            context_length: sequence.len(),
+            d_model: 8,
+            tie_embeddings: true,
+            ..CONFIG
+        },
+        47,
+    )
+    .unwrap();
+    let mut optimizer = AdamW::new(AdamWConfig {
+        learning_rate: 0.035,
+        ..AdamWConfig::default()
+    })
+    .unwrap();
+    let loss =
+        |model: &Gpt| cross_entropy(&model.forward(inputs).unwrap(), &targets, None).unwrap();
+    let initial = no_grad(|| loss(&model)).get(&[]).unwrap();
+
+    for _ in 0..100 {
+        model.zero_grad();
+        loss(&model).backward().unwrap();
+        optimizer.step(model.named_parameters_mut()).unwrap();
+    }
+
+    let final_loss = no_grad(|| loss(&model)).get(&[]).unwrap();
+    assert!(
+        final_loss < initial * 0.1 && final_loss < 0.05,
+        "sequence loss went from {initial} to {final_loss}"
+    );
+    assert_eq!(
+        model
+            .generate_greedy(&sequence[..1], sequence.len() - 1)
+            .unwrap(),
+        &sequence[1..]
+    );
+}
