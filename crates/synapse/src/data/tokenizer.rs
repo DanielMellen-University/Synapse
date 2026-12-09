@@ -7,7 +7,11 @@ impl ByteTokenizer {
 
     /// Maps each byte to its token ID.
     pub fn encode(bytes: &[u8]) -> Vec<usize> {
-        bytes.iter().copied().map(usize::from).collect()
+        Self::tokens(bytes).collect()
+    }
+
+    pub(super) fn tokens(bytes: &[u8]) -> impl Iterator<Item = usize> {
+        bytes.iter().copied().map(usize::from)
     }
 
     /// Returns the original bytes, or `None` when a token is outside the vocabulary.
