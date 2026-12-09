@@ -4,7 +4,15 @@
 
 **A from-scratch neural network training framework for CPUs, written in Rust.**
 
-Synapse aims to train a 1M to 10M parameter GPT on a small text corpus and export its weights to [Neuron](https://github.com/DanielMellen-University/Neuron), its companion C++ inference engine. [ROADMAP.md](ROADMAP.md) tracks the eight milestones and their completion checks.
+Synapse is a Rust library and command-line tool for training small GPT models on a CPU. The CLI trains a 1.39M-parameter byte-level model from a text file, restores training from a checkpoint, and generates completions. Export the trained weights as GGUF for the [Neuron inference engine](https://github.com/DanielMellen-University/Neuron).
+
+## Features
+
+- Row-major F32 tensors, shared-storage views, broadcasting, and reverse-mode automatic differentiation.
+- Linear, embedding, and LayerNorm layers, stable cross-entropy, SGD, and AdamW.
+- A decoder-only GPT with learned positions, multi-head causal attention, and greedy or seeded sampling.
+- Deterministic byte batches, held-out validation, gradient accumulation and clipping, and exact checkpoint resume on the same machine.
+- Rayon and runtime-dispatched AVX-512, AVX2, or portable scalar matrix kernels. Rayon is the only direct dependency.
 
 ## Tensor core
 
