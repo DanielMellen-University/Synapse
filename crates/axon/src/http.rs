@@ -3,7 +3,7 @@
 use std::{
     error::Error,
     fmt,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     num::NonZeroUsize,
     sync::{
@@ -11,7 +11,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// A response status and its standard reason phrase.
@@ -456,7 +456,6 @@ pub fn serve(
     let handle = Arc::new(handle);
     for stream in listener.incoming() {
         let mut stream = stream?;
-        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         stream.set_write_timeout(Some(Duration::from_secs(10)))?;
         if active.load(Ordering::Relaxed) >= max_connections.get() {
             let _ = Response::error(
@@ -487,12 +486,26 @@ impl Drop for ConnectionCount {
 }
 
 /// Serves requests on one socket until EOF, a request error, or a close directive.
-pub fn serve_connection(
+pub fn serve_connection(stream: TcpStream, handle: impl Fn(Request) -> Response) -> io::Result<()> {
+    serve_connection_with_timeout(stream, Duration::from_secs(10), handle)
+}
+
+/// Serves one connection with a wall-clock deadline for each HTTP request.
+pub fn serve_connection_with_timeout(
     mut stream: TcpStream,
+    timeout: Duration,
     handle: impl Fn(Request) -> Response,
 ) -> io::Result<()> {
-    let mut input = BufReader::new(stream.try_clone()?);
+    stream.set_nodelay(true)?;
+    stream.set_write_timeout(Some(timeout))?;
+    let mut input = BufReader::new(DeadlineReader {
+        socket: stream.try_clone()?,
+        deadline: Instant::now(),
+    });
     loop {
+        input.get_mut().deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "HTTP timeout is too large")
+        })?;
         let request = match Request::read(&mut input) {
             Ok(Some(request)) => request,
             Ok(None) => return Ok(()),
@@ -506,6 +519,22 @@ pub fn serve_connection(
         if close {
             return Ok(());
         }
+    }
+}
+
+struct DeadlineReader {
+    socket: TcpStream,
+    deadline: Instant,
+}
+
+impl Read for DeadlineReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.socket.set_read_timeout(Some(remaining))?;
+        self.socket.read(buffer)
     }
 }
 
