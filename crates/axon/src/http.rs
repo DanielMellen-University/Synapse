@@ -6,10 +6,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     num::NonZeroUsize,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -452,34 +449,57 @@ pub fn serve(
     max_connections: NonZeroUsize,
     handle: impl Fn(Request) -> Response + Send + Sync + 'static,
 ) -> io::Result<()> {
-    let active = Arc::new(AtomicUsize::new(0));
-    let handle = Arc::new(handle);
-    for stream in listener.incoming() {
-        let mut stream = stream?;
-        stream.set_write_timeout(Some(Duration::from_secs(10)))?;
-        if active.load(Ordering::Relaxed) >= max_connections.get() {
-            let _ = Response::error(
-                Status::ServiceUnavailable,
-                "connection_limit",
-                "too many connections",
-            )
-            .write(&mut stream, true);
-            continue;
-        }
-        active.fetch_add(1, Ordering::Relaxed);
-        let connection = ConnectionCount(Arc::clone(&active));
-        let handle = Arc::clone(&handle);
-        thread::Builder::new().spawn(move || {
-            let _connection = connection;
-            let _ = serve_connection(stream, |request| handle(request));
-        })?;
-    }
-    Ok(())
+    serve_until(listener, max_connections, &AtomicBool::new(false), handle)
 }
 
-struct ConnectionCount(Arc<AtomicUsize>);
+/// Stops accepting sockets when shutdown is set, then waits for the serving workers.
+pub fn serve_until(
+    listener: TcpListener,
+    max_connections: NonZeroUsize,
+    shutdown: &AtomicBool,
+    handle: impl Fn(Request) -> Response + Sync,
+) -> io::Result<()> {
+    listener.set_nonblocking(true)?;
+    let active = AtomicUsize::new(0);
+    let handle = &handle;
+    let active = &active;
+    thread::scope(|workers| {
+        while !shutdown.load(Ordering::Acquire) {
+            let mut stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            stream.set_nonblocking(false)?;
+            stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+            if active.load(Ordering::Relaxed) >= max_connections.get() {
+                let _ = Response::error(
+                    Status::ServiceUnavailable,
+                    "connection_limit",
+                    "too many connections",
+                )
+                .write(&mut stream, true);
+                continue;
+            }
+            active.fetch_add(1, Ordering::Relaxed);
+            let connection = ConnectionCount(active);
+            thread::Builder::new().spawn_scoped(workers, move || {
+                let _connection = connection;
+                let _ = serve_connection(stream, handle);
+            })?;
+        }
+        drop(listener);
+        Ok(())
+    })
+}
 
-impl Drop for ConnectionCount {
+struct ConnectionCount<'a>(&'a AtomicUsize);
+
+impl Drop for ConnectionCount<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
     }
