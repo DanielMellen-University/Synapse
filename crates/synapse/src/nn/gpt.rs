@@ -174,7 +174,11 @@ impl Gpt {
         for block in &self.blocks {
             hidden = block.forward(&hidden)?;
         }
-        let normalized = self.final_norm.forward(&hidden)?;
+        self.project_logits(&hidden)
+    }
+
+    fn project_logits(&self, hidden: &Tensor) -> Result<Tensor, TensorError> {
+        let normalized = self.final_norm.forward(hidden)?;
         match &self.lm_head {
             Some(head) => head.forward(&normalized),
             None => Linear::project(&normalized, self.token_embedding.weight(), None),
