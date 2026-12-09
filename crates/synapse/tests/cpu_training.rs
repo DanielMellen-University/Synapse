@@ -160,3 +160,18 @@ fn resumed_training_matches_uninterrupted_training_bit_for_bit() {
         fs::read(&resumed_path).unwrap()
     );
 }
+
+#[test]
+fn fixed_seed_training_reduces_validation_loss() {
+    let dataset = TextDataset::from_bytes(corpus()).unwrap();
+    let mut trainer = trainer(&dataset);
+    let initial = trainer.validation_loss(3, 17).unwrap();
+    for _ in 0..24 {
+        trainer.step().unwrap();
+    }
+    let final_loss = trainer.validation_loss(3, 17).unwrap();
+    assert!(
+        final_loss < initial * 0.7,
+        "validation loss went from {initial} to {final_loss}"
+    );
+}
