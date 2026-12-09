@@ -143,3 +143,47 @@ fn main() -> Result<(), synapse::TensorError> {
     Ok(())
 }
 ```
+
+## CPU trainer
+
+`Trainer` runs next-byte training steps and evaluates a fixed set of held-out batches. This example uses a tiny GPT so it can run quickly from a Rust program.
+
+```rust
+use synapse::{
+    data::{ByteTokenizer, TextDataset},
+    nn::{Gpt, GptConfig},
+    optim::{AdamWConfig, WarmupCosine},
+    train::{TrainConfig, Trainer},
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dataset = TextDataset::from_bytes(b"hello world\n".repeat(64))?;
+    let model = Gpt::new(
+        GptConfig {
+            vocab_size: ByteTokenizer::VOCAB_SIZE,
+            context_length: 8,
+            d_model: 16,
+            heads: 4,
+            layers: 1,
+            mlp_ratio: 2,
+            tie_embeddings: true,
+        },
+        47,
+    )?;
+    let options = TrainConfig {
+        batch_size: 2,
+        accumulation_steps: 1,
+        max_grad_norm: 1.0,
+        schedule: WarmupCosine::new(0.002, 0.0002, 1, 8)?,
+    };
+
+    let mut trainer = Trainer::new(&dataset, model, options, AdamWConfig::default(), 47)?;
+    for _ in 0..4 {
+        println!("{:?}", trainer.step()?);
+    }
+    println!("validation_loss={:.6}", trainer.validation_loss(4, 17)?);
+    Ok(())
+}
+```
+
+Call `Trainer::save_checkpoint(path)` after an update. Load the file with `Checkpoint::load(path)` and call `resume(&dataset)` with the original corpus to continue. Use `Checkpoint::into_model()` to retrieve the trained GPT for sampling or export. [Checkpoint format](checkpoint.md), [Neuron export](neuron-export.md).
