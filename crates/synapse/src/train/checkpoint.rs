@@ -1,8 +1,9 @@
 use std::{
     collections::BTreeMap,
-    fs::File,
+    fs::{self, File},
     io::{self, BufReader, BufWriter, Read, Seek, Write},
     path::Path,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use super::{TrainConfig, TrainError, Trainer};
@@ -149,11 +150,43 @@ impl Checkpoint {
 }
 
 impl Trainer<'_> {
-    /// Saves model and optimizer state at the current optimizer step boundary.
+    /// Saves a checkpoint at an optimizer step boundary using a temporary sibling file.
+    /// The destination is replaced only after the new checkpoint is flushed and synced.
     pub fn save_checkpoint(&self, path: impl AsRef<Path>) -> Result<(), TrainError> {
-        let mut writer = BufWriter::new(File::create(path)?);
-        self.write_checkpoint(&mut writer)?;
-        writer.flush()?;
+        static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
+        let path = path.as_ref();
+        if path.file_name().is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "checkpoint path needs a filename",
+            )
+            .into());
+        }
+        let (temporary, file) = loop {
+            let serial = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+            let candidate =
+                path.with_file_name(format!(".synapse-{}-{serial}.tmp", std::process::id()));
+            if candidate == path {
+                continue;
+            }
+            match File::create_new(&candidate) {
+                Ok(file) => break (candidate, file),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
+            }
+        };
+        let result = (|| {
+            let mut writer = BufWriter::new(file);
+            self.write_checkpoint(&mut writer)?;
+            writer.flush()?;
+            writer.get_ref().sync_all()?;
+            drop(writer);
+            fs::rename(&temporary, path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        result?;
         Ok(())
     }
 
@@ -204,7 +237,11 @@ impl Trainer<'_> {
                 writer.write_all(&value.to_le_bytes())?;
             }
             if self.completed_steps != 0 {
-                let state = &self.optimizer.state()[&name];
+                let state = self
+                    .optimizer
+                    .state()
+                    .get(&name)
+                    .ok_or_else(|| invalid("missing checkpoint AdamW state"))?;
                 writer.write_all(&state.step.to_le_bytes())?;
                 for value in state.first_moment.iter().chain(&state.second_moment) {
                     writer.write_all(&value.to_le_bytes())?;
