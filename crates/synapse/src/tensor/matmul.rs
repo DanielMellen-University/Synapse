@@ -60,12 +60,28 @@ impl Tensor {
             let columns = shape[shape.len() - 1];
             let left = row_major_data(self);
             let right = row_major_data(right);
-            for ((output, left), right) in data
-                .chunks_exact_mut(rows * columns)
-                .zip(left.chunks_exact(rows * depth))
-                .zip(right.chunks_exact(depth * columns))
+            let matrix_len = rows * columns;
+            let batches = len / matrix_len;
+            // Attention usually has many small independent matrices. Give a
+            // worker an entire matrix instead of starting a job for each row tile.
+            if batches >= rayon::current_num_threads().max(2)
+                && rows <= 2 * ROW_BLOCK
+                && len.saturating_mul(depth) >= 128 * 1024
             {
-                multiply_matrix(output, left, right, depth, columns, kernel);
+                data.par_chunks_exact_mut(matrix_len)
+                    .zip(left.par_chunks_exact(rows * depth))
+                    .zip(right.par_chunks_exact(depth * columns))
+                    .for_each(|((output, left), right)| {
+                        multiply_row_block(output, left, right, depth, columns, kernel);
+                    });
+            } else {
+                for ((output, left), right) in data
+                    .chunks_exact_mut(matrix_len)
+                    .zip(left.chunks_exact(rows * depth))
+                    .zip(right.chunks_exact(depth * columns))
+                {
+                    multiply_matrix(output, left, right, depth, columns, kernel);
+                }
             }
         }
         Ok(Self::from_dense_parts(shape, strides, data))
@@ -126,9 +142,60 @@ impl Tensor {
 }
 
 fn row_major_data(tensor: &Tensor) -> Cow<'_, [f32]> {
-    match tensor.as_slice() {
-        Some(values) => Cow::Borrowed(values),
-        None => Cow::Owned(tensor.to_vec()),
+    if let Some(values) = tensor.as_slice() {
+        return Cow::Borrowed(values);
+    }
+
+    // A transpose of dense trailing matrices is common in projections and
+    // their gradients. Copy in tiles so reads and writes both reuse cache lines.
+    if let [.., rows, columns] = tensor.shape()
+        && let [batch_strides @ .., 1, source_stride] = tensor.strides()
+        && rows == source_stride
+        && batch_strides
+            .iter()
+            .zip(&tensor.shape()[..batch_strides.len()])
+            .rev()
+            .scan(rows * columns, |expected, (&stride, &size)| {
+                let matches = size == 1 || stride == *expected;
+                *expected *= size;
+                Some(matches)
+            })
+            .all(|matches| matches)
+    {
+        let mut packed = vec![0.0; tensor.len()];
+        for (target, source) in packed
+            .chunks_exact_mut(rows * columns)
+            .zip(tensor.data.chunks_exact(rows * columns))
+        {
+            pack_transposed_matrix(target, source, *rows, *columns);
+        }
+        Cow::Owned(packed)
+    } else {
+        Cow::Owned(tensor.to_vec())
+    }
+}
+
+fn pack_transposed_matrix(target: &mut [f32], source: &[f32], rows: usize, columns: usize) {
+    const TILE: usize = 32;
+    for column in (0..columns).step_by(TILE) {
+        for row in (0..rows).step_by(TILE) {
+            let row_end = (row + TILE).min(rows);
+            let column_end = (column + TILE).min(columns);
+            for (index, source_row) in source
+                .chunks_exact(rows)
+                .enumerate()
+                .take(column_end)
+                .skip(column)
+            {
+                for (target_row, &value) in target
+                    .chunks_exact_mut(columns)
+                    .skip(row)
+                    .zip(&source_row[row..row_end])
+                {
+                    target_row[index] = value;
+                }
+            }
+        }
     }
 }
 
@@ -140,7 +207,7 @@ fn multiply_matrix(
     columns: usize,
     kernel: Kernel,
 ) {
-    if output.len() / columns <= ROW_BLOCK {
+    if output.len() / columns <= ROW_BLOCK || output.len().saturating_mul(depth) < 128 * 1024 {
         multiply_row_block(output, left, right, depth, columns, kernel);
     } else {
         output
@@ -352,6 +419,65 @@ mod tests {
             for columns in [15, 16, 17, COLUMN_BLOCK + 17] {
                 let right = patterned_matrix(DEPTH_BLOCK + 3, columns, 13);
                 assert_kernel_matches_reference(&left, &right, kernel);
+            }
+        }
+    }
+
+    #[test]
+    fn supported_kernels_match_batched_reference_for_packed_and_strided_inputs() {
+        let kernels = [Some(Kernel::scalar())];
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        let kernels = [kernels[0], Kernel::avx2(), Kernel::avx512()];
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+
+        // The width and depth cover a full tile and a vector remainder.
+        let (batches, rows, depth, columns) = (4, 19, 69, 83);
+        let left = patterned_matrix(batches * depth, rows, 19)
+            .reshape(&[2, 2, depth, rows])
+            .unwrap()
+            .transpose(2, 3)
+            .unwrap();
+        let right = patterned_matrix(batches * columns, depth, 20)
+            .reshape(&[2, 2, columns, depth])
+            .unwrap()
+            .transpose(2, 3)
+            .unwrap();
+        let shape = [2, 2, rows, columns];
+
+        for (left, right) in [
+            (left.clone(), right.clone()),
+            (
+                left.transpose(0, 1).unwrap(),
+                right.transpose(0, 1).unwrap(),
+            ),
+        ] {
+            let mut reference = Vec::new();
+            let expected_left = left.contiguous();
+            let expected_right = right.contiguous();
+            for (left, right) in expected_left
+                .as_slice()
+                .unwrap()
+                .chunks_exact(rows * depth)
+                .zip(
+                    expected_right
+                        .as_slice()
+                        .unwrap()
+                        .chunks_exact(depth * columns),
+                )
+            {
+                let left = Tensor::from_vec(&[rows, depth], left.to_vec()).unwrap();
+                let right = Tensor::from_vec(&[depth, columns], right.to_vec()).unwrap();
+                reference.extend(left.matmul_reference(&right).unwrap().to_vec());
+            }
+            for kernel in kernels.into_iter().flatten() {
+                let output = pool
+                    .install(|| left.multiply_batches(&right, &shape, depth, kernel))
+                    .unwrap();
+                assert_eq!(output.shape(), &shape);
+                assert_close(output.as_slice().unwrap(), &reference);
             }
         }
     }

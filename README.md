@@ -186,6 +186,10 @@ fn main() -> Result<(), synapse::TensorError> {
 }
 ```
 
+## CPU benchmarks
+
+Run the training and matrix benchmarks to measure throughput and peak resident memory. The fixed workloads and M7 results are in [docs/benchmarks.md](docs/benchmarks.md).
+
 ## Testing
 
 CI checks formatting, runs Clippy with warnings denied, and runs the tests on stable Rust. Matmul tests compare the blocked scalar and available SIMD paths with the reference on dense and transposed inputs, partial tiles, and empty dimensions. The `gradcheck` utility compares autograd with central finite differences for tensor operations, layers, and cross-entropy. Tests check SGD and AdamW against hand-computed updates and train a fixed-seed classifier with both optimizers. GPT tests check fixed logits and gradients, causality, finite differences for every parameter in a tiny model, and memorization of a short sequence. CPU training tests check seeded batches, checkpoint round trips, exact resume equivalence, and decreasing validation loss.

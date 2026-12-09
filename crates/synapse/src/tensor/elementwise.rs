@@ -132,11 +132,32 @@ impl Tensor {
 
     fn binary(&self, right: &Self, op: impl Fn(f32, f32) -> f32) -> Result<Self, TensorError> {
         if self.shape == right.shape {
-            let data = self
-                .values()
-                .zip(right.values())
-                .map(|(left, right)| op(left, right))
-                .collect();
+            let data = match (self.as_slice(), right.as_slice()) {
+                (Some(left), Some(right)) => left
+                    .iter()
+                    .zip(right)
+                    .map(|(&left, &right)| op(left, right))
+                    .collect(),
+                _ => self
+                    .values()
+                    .zip(right.values())
+                    .map(|(left, right)| op(left, right))
+                    .collect(),
+            };
+            return Self::from_vec(&self.shape, data);
+        }
+
+        // The dense row plus a last-axis bias is the broadcast used by
+        // every GPT projection and by affine normalization.
+        if let [.., columns] = self.shape()
+            && *columns != 0
+            && right.shape() == [*columns]
+            && let (Some(left), Some(bias)) = (self.as_slice(), right.as_slice())
+        {
+            let mut data = Vec::with_capacity(left.len());
+            for row in left.chunks_exact(*columns) {
+                data.extend(row.iter().zip(bias).map(|(&left, &right)| op(left, right)));
+            }
             return Self::from_vec(&self.shape, data);
         }
 
@@ -195,6 +216,18 @@ impl Tensor {
 
         let (strides, len) = dense_layout(shape)?;
         let mut data = vec![0.0; len];
+        if let [columns] = shape
+            && *columns != 0
+            && self.shape().last() == Some(columns)
+            && let Some(values) = self.as_slice()
+        {
+            for row in values.chunks_exact(*columns) {
+                for (sum, &value) in data.iter_mut().zip(row) {
+                    *sum += value;
+                }
+            }
+            return Ok(Self::from_dense_parts(shape, strides, data));
+        }
         let mut broadcast_strides = vec![0; self.rank()];
         let leading = self.rank() - shape.len();
         for ((&size, &stride), destination) in shape

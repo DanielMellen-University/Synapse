@@ -58,6 +58,17 @@ impl Kernel {
 }
 
 fn accumulate_scalar(output: &mut [f32], left: &[f32], right: &[f32], right_stride: usize) {
+    const TILE: usize = super::COLUMN_BLOCK;
+    if let Ok(output) = <&mut [f32; TILE]>::try_from(&mut *output) {
+        for (&value, right_row) in left.iter().zip(right.chunks(right_stride)) {
+            let right_row: &[f32; TILE] = right_row[..TILE].try_into().unwrap();
+            for (sum, &right_value) in output.iter_mut().zip(right_row) {
+                *sum += value * right_value;
+            }
+        }
+        return;
+    }
+
     for (&value, right_row) in left.iter().zip(right.chunks(right_stride)) {
         for (sum, &right_value) in output.iter_mut().zip(right_row) {
             *sum += value * right_value;

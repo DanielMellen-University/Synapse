@@ -1,4 +1,4 @@
-use std::{error::Error, ffi::OsString, io, path::PathBuf, str::FromStr};
+use std::{error::Error, ffi::OsString, io, path::PathBuf, str::FromStr, time::Instant};
 
 use synapse::{
     data::{ByteTokenizer, TextDataset},
@@ -11,12 +11,14 @@ const HELP: &str = "Usage
   synapse train <corpus> <checkpoint> [--steps N] [--eval-every N]
                 [--seed N] [--batch-size N] [--accumulation N] [--resume]
   synapse sample <checkpoint> <prompt> <new-tokens>
+  synapse bench [measured-steps]
 
 Train a byte-level GPT on a text file. The last tenth of the file is held out.
 Defaults are 64 steps, validation every 8 steps, seed 47, batch size 2, and
 one batch per update. With --resume, --steps is the total number of updates
 and training settings are taken from the checkpoint.
 Sampling uses greedy decoding within the context length saved in the checkpoint.
+The benchmark warms up for two steps and measures eight training steps by default.
 ";
 
 const MODEL: GptConfig = GptConfig {
@@ -88,20 +90,33 @@ impl TrainArgs {
         if self.resume {
             return Ok(load_checkpoint(&self.checkpoint)?.resume(dataset)?);
         }
-        let seed = self.seed.unwrap_or(47);
-        Ok(Trainer::new(
+        new_trainer(
             dataset,
-            Gpt::new(MODEL, seed)?,
-            TrainConfig {
-                batch_size: self.batch_size.unwrap_or(2),
-                accumulation_steps: self.accumulation.unwrap_or(1),
-                max_grad_norm: 1.0,
-                schedule: WarmupCosine::new(0.002, 0.0002, 4, 60)?,
-            },
-            AdamWConfig::default(),
-            seed,
-        )?)
+            self.seed.unwrap_or(47),
+            self.batch_size.unwrap_or(2),
+            self.accumulation.unwrap_or(1),
+        )
     }
+}
+
+fn new_trainer(
+    dataset: &TextDataset,
+    seed: u64,
+    batch_size: usize,
+    accumulation_steps: usize,
+) -> Result<Trainer<'_>, Box<dyn Error>> {
+    Ok(Trainer::new(
+        dataset,
+        Gpt::new(MODEL, seed)?,
+        TrainConfig {
+            batch_size,
+            accumulation_steps,
+            max_grad_norm: 1.0,
+            schedule: WarmupCosine::new(0.002, 0.0002, 4, 60)?,
+        },
+        AdamWConfig::default(),
+        seed,
+    )?)
 }
 
 fn main() {
@@ -115,7 +130,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1).peekable();
     let command = args.next().unwrap_or_else(|| OsString::from("help"));
     match command.to_str() {
-        Some("train" | "sample")
+        Some("train" | "sample" | "bench")
             if args
                 .peek()
                 .is_some_and(|flag| flag == "--help" || flag == "-h") =>
@@ -125,6 +140,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         Some("train") => train(TrainArgs::parse(args)?),
         Some("sample") => sample(args),
+        Some("bench") => benchmark(args),
         Some("help" | "--help" | "-h") => {
             print!("{HELP}");
             Ok(())
@@ -161,6 +177,55 @@ fn train(args: TrainArgs) -> Result<(), Box<dyn Error>> {
         .map_err(|error| format!("could not save {}: {error}", args.checkpoint.display()))?;
     println!("saved checkpoint {}", args.checkpoint.display());
     Ok(())
+}
+
+fn benchmark(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
+    let steps: u32 = match args.next() {
+        Some(value) => number(Some(value), "measured-steps")?,
+        None => 8,
+    };
+    if steps == 0 || args.next().is_some() {
+        return Err(invalid("bench takes one optional positive step count").into());
+    }
+
+    let dataset = TextDataset::from_bytes(b"hello world\n".repeat(512))?;
+    let mut trainer = new_trainer(&dataset, 47, 2, 1)?;
+    for _ in 0..2 {
+        trainer.step()?;
+    }
+
+    let start = Instant::now();
+    for _ in 0..steps {
+        trainer.step()?;
+    }
+    let seconds = start.elapsed().as_secs_f64();
+    let tokens = f64::from(steps) * (trainer.config().batch_size * MODEL.context_length) as f64;
+    println!(
+        "parameters={} threads={} measured_steps={steps} tokens={tokens:.0} seconds={seconds:.6} tokens_per_second={:.2}",
+        MODEL.parameter_count()?,
+        rayon::current_num_threads(),
+        tokens / seconds,
+    );
+    match peak_resident_kib() {
+        Some(kib) => println!("peak_rss_kib={kib}"),
+        None => println!("peak_rss_kib=unavailable"),
+    }
+    Ok(())
+}
+
+fn peak_resident_kib() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let value = status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))?;
+        value.trim().strip_suffix(" kB")?.trim().parse().ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
 }
 
 fn sample(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
