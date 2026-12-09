@@ -207,6 +207,11 @@ impl Request {
         Ok(())
     }
 
+    /// Parses a request body as JSON into the requested type.
+    pub fn json<T: serde::de::DeserializeOwned>(&self) -> serde_json::Result<T> {
+        serde_json::from_slice(&self.body)
+    }
+
     /// Returns whether the client requested closure after this response.
     pub fn wants_close(&self) -> bool {
         self.headers
@@ -340,6 +345,15 @@ impl Response {
             content_type: "text/plain; charset=utf-8",
             body: body.into().into_bytes(),
         }
+    }
+
+    /// Serializes a value as an application/json response body.
+    pub fn json<T: serde::Serialize>(status: Status, value: &T) -> serde_json::Result<Self> {
+        Ok(Self {
+            status,
+            content_type: "application/json",
+            body: serde_json::to_vec(value)?,
+        })
     }
 
     /// Writes the status, headers, and body on the same stream.
@@ -501,6 +515,37 @@ mod tests {
             Request::read(&mut &malformed[..]).unwrap_err().status,
             Status::BadRequest
         );
+    }
+
+    #[test]
+    fn typed_json_round_trips_through_http_bodies() {
+        #[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+        struct Payload {
+            prompt: String,
+            count: usize,
+            stream: bool,
+        }
+        let value = Payload {
+            prompt: "Café 🦀\n\\".into(),
+            count: 12,
+            stream: true,
+        };
+        let mut wire = Vec::new();
+        Response::json(Status::Ok, &value)
+            .unwrap()
+            .write(&mut wire, false)
+            .unwrap();
+        let (head, body) = std::str::from_utf8(&wire)
+            .unwrap()
+            .split_once("\r\n\r\n")
+            .unwrap();
+        assert!(head.contains("Content-Type: application/json\r\n"));
+        let request = format!(
+            "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let request = Request::read(&mut request.as_bytes()).unwrap().unwrap();
+        assert_eq!(request.json::<Payload>().unwrap(), value);
     }
 
     #[test]
