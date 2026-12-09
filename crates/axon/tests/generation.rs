@@ -110,3 +110,44 @@ fn streamed_tokens_and_text_match_a_complete_response() {
     drop(engine);
     worker.join().unwrap();
 }
+
+#[test]
+fn seeded_sampling_repeats_and_matches_synapse() {
+    let gpt = Gpt::new(CONFIG, 19).unwrap();
+    let ids = axon::tokenizer::encode("hello");
+    let expected = gpt
+        .generate(
+            &ids,
+            10,
+            Sampling::Temperature {
+                temperature: 0.83,
+                top_k: Some(19),
+            },
+            106,
+        )
+        .unwrap();
+    let (engine, worker) = Engine::spawn(
+        Model::from_gpt(gpt),
+        2.try_into().unwrap(),
+        4.try_into().unwrap(),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let json = r#"{"prompt":"hello","max_tokens":10,"temperature":0.83,"top_k":19,"seed":106}"#;
+        let wire = format!(
+            "POST /generate HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{json}",
+            json.len()
+        );
+        let request = Request::read(&mut wire.as_bytes()).unwrap().unwrap();
+        let mut wire = Vec::new();
+        api::route(&engine, request).write(&mut wire, true).unwrap();
+        let (_, body) = std::str::from_utf8(&wire)
+            .unwrap()
+            .split_once("\r\n\r\n")
+            .unwrap();
+        let generation: Generation = serde_json::from_str(body).unwrap();
+        assert_eq!(generation.token_ids, expected);
+    }
+    drop(engine);
+    worker.join().unwrap();
+}
