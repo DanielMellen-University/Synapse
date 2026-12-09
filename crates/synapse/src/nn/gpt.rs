@@ -142,18 +142,8 @@ impl Gpt {
     ) -> Result<Vec<usize>, TensorError> {
         sampling.validate(self.config.vocab_size)?;
         let mut rng = SplitMix64(seed);
-        if prompt.is_empty() {
-            return Err(TensorError::EmptyPrompt);
-        }
-        let total = prompt.len().saturating_add(new_tokens);
-        self.check_context(total)?;
+        let total = self.check_generation(prompt, new_tokens)?;
         let vocab_size = self.config.vocab_size;
-        if let Some(&index) = prompt.iter().find(|&&token| token >= vocab_size) {
-            return Err(TensorError::GatherIndex {
-                index,
-                rows: vocab_size,
-            });
-        }
 
         no_grad(|| {
             let mut tokens = Vec::with_capacity(total);
@@ -194,6 +184,22 @@ impl Gpt {
             Some(head) => head.forward(&normalized),
             None => Linear::project(&normalized, self.token_embedding.weight(), None),
         }
+    }
+
+    fn check_generation(&self, prompt: &[usize], new_tokens: usize) -> Result<usize, TensorError> {
+        if prompt.is_empty() {
+            return Err(TensorError::EmptyPrompt);
+        }
+        let total = prompt.len().saturating_add(new_tokens);
+        self.check_context(total)?;
+        let vocab_size = self.config.vocab_size;
+        if let Some(&index) = prompt.iter().find(|&&token| token >= vocab_size) {
+            return Err(TensorError::GatherIndex {
+                index,
+                rows: vocab_size,
+            });
+        }
+        Ok(total)
     }
 
     fn check_context(&self, length: usize) -> Result<(), TensorError> {
