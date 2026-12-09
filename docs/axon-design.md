@@ -27,3 +27,9 @@ ordinary JSON responses, the connection worker collects the whole
 continuation. For streaming responses, it writes and flushes one NDJSON
 event per token. Socket writes run on connection workers, so a slow client
 cannot stall inference for other connections.
+
+
+On Ctrl+C, the listener stops accepting new connections and idle sockets
+close. Requests already being served finish under their existing
+deadlines. Axon waits for the connection workers, then closes the
+generation queue and waits for the inference worker to exit.
