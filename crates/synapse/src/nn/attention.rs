@@ -58,7 +58,8 @@ impl CausalSelfAttention {
         let shape = [1, cache.keys.len() / self.d_model, self.d_model];
         let key = Tensor::from_vec(&shape, cache.keys.clone())?.split_heads(self.heads)?;
         let value = Tensor::from_vec(&shape, cache.values.clone())?.split_heads(self.heads)?;
-        self.attend(&query, &key, &value, first_query)
+        self.output
+            .forward(&self.attend(&query, &key, &value, first_query)?)
     }
 
     fn attend(
@@ -77,8 +78,7 @@ impl CausalSelfAttention {
         } else {
             scores.causal_mask_from(first_query)?.softmax(3)?
         };
-        self.output
-            .forward(&weights.batched_matmul(value)?.merge_heads()?)
+        weights.batched_matmul(value)?.merge_heads()
     }
 }
 
@@ -94,7 +94,7 @@ impl Module for CausalSelfAttention {
         let query = self.query.forward(input)?.split_heads(self.heads)?;
         let key = self.key.forward(input)?.split_heads(self.heads)?;
         let value = self.value.forward(input)?.split_heads(self.heads)?;
-        self.attend(&query, &key, &value, 0)
+        self.output.forward(&self.attend(&query, &key, &value, 0)?)
     }
 
     fn named_parameters(&self) -> Vec<(String, &Parameter)> {
