@@ -72,6 +72,10 @@ fn stream_events(mut ticket: Ticket) -> impl Iterator<Item = io::Result<Vec<u8>>
 
 fn generation_status(error: &GenerateError) -> (Status, &'static str) {
     match error {
+        GenerateError::Invalid(synapse::TensorError::ContextLength { .. }) => {
+            (Status::PayloadTooLarge, "context_limit")
+        }
+        GenerateError::TokenLimit { .. } => (Status::PayloadTooLarge, "token_limit"),
         GenerateError::Invalid(_) => (Status::BadRequest, "invalid_request"),
         GenerateError::QueueFull => (Status::ServiceUnavailable, "queue_full"),
         GenerateError::Stopped => (Status::ServiceUnavailable, "worker_stopped"),

@@ -151,3 +151,33 @@ fn seeded_sampling_repeats_and_matches_synapse() {
     drop(engine);
     worker.join().unwrap();
 }
+
+#[test]
+fn token_and_context_overflows_return_clear_json_errors() {
+    let (engine, worker) = Engine::spawn(
+        Model::from_gpt(Gpt::new(CONFIG, 19).unwrap()),
+        2.try_into().unwrap(),
+        4.try_into().unwrap(),
+    )
+    .unwrap();
+    for (count, code) in [(129, "token_limit"), (24, "context_limit")] {
+        let json = serde_json::json!({"prompt": "hello", "max_tokens": count}).to_string();
+        let wire = format!(
+            "POST /generate HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{json}",
+            json.len()
+        );
+        let request = Request::read(&mut wire.as_bytes()).unwrap().unwrap();
+        let mut wire = Vec::new();
+        api::route(&engine, request).write(&mut wire, true).unwrap();
+        let (head, body) = std::str::from_utf8(&wire)
+            .unwrap()
+            .split_once("\r\n\r\n")
+            .unwrap();
+        assert!(head.starts_with("HTTP/1.1 413 "));
+        let error: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(error["error"]["code"], code);
+        assert!(!error["error"]["message"].as_str().unwrap().is_empty());
+    }
+    drop(engine);
+    worker.join().unwrap();
+}

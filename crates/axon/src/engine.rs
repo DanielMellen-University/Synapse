@@ -24,6 +24,7 @@ use crate::{
 pub enum GenerateError {
     Invalid(TensorError),
     Inference(TensorError),
+    TokenLimit { max: usize },
     QueueFull,
     Stopped,
 }
@@ -32,6 +33,7 @@ impl fmt::Display for GenerateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Invalid(error) | Self::Inference(error) => error.fmt(f),
+            Self::TokenLimit { max } => write!(f, "max_tokens exceeds the server limit of {max}"),
             Self::QueueFull => f.write_str("generation queue is full"),
             Self::Stopped => f.write_str("generation worker stopped"),
         }
@@ -40,11 +42,30 @@ impl fmt::Display for GenerateError {
 
 impl Error for GenerateError {}
 
+/// Upper bounds for the generation worker.
+#[derive(Clone, Copy, Debug)]
+pub struct EngineLimits {
+    pub batch_size: NonZeroUsize,
+    pub queue_size: NonZeroUsize,
+    pub max_tokens: usize,
+}
+
+impl Default for EngineLimits {
+    fn default() -> Self {
+        Self {
+            batch_size: NonZeroUsize::new(4).unwrap(),
+            queue_size: NonZeroUsize::new(32).unwrap(),
+            max_tokens: 128,
+        }
+    }
+}
+
 /// A lightweight handle used by callers to queue generation requests.
 #[derive(Clone)]
 pub struct Engine {
     sender: SyncSender<Waiting>,
     config: GptConfig,
+    max_tokens: usize,
 }
 
 impl Engine {
@@ -54,6 +75,18 @@ impl Engine {
         batch_size: NonZeroUsize,
         queue_size: NonZeroUsize,
     ) -> io::Result<(Self, JoinHandle<()>)> {
+        Self::with_limits(
+            model,
+            EngineLimits {
+                batch_size,
+                queue_size,
+                ..EngineLimits::default()
+            },
+        )
+    }
+
+    /// Starts the inference worker with explicit queue and token limits.
+    pub fn with_limits(model: Model, limits: EngineLimits) -> io::Result<(Self, JoinHandle<()>)> {
         let config = model.config();
         if config.vocab_size != ByteTokenizer::VOCAB_SIZE {
             return Err(io::Error::new(
@@ -61,7 +94,7 @@ impl Engine {
                 "Axon requires a Synapse byte vocabulary",
             ));
         }
-        let (sender, receiver) = mpsc::sync_channel(queue_size.get());
+        let (sender, receiver) = mpsc::sync_channel(limits.queue_size.get());
         let worker = thread::Builder::new()
             .name("axon-inference".into())
             .spawn(move || {
@@ -70,13 +103,25 @@ impl Engine {
                     active: Vec::new(),
                     free: Vec::new(),
                 }
-                .run(receiver, batch_size.get());
+                .run(receiver, limits.batch_size.get());
             })?;
-        Ok((Self { sender, config }, worker))
+        Ok((
+            Self {
+                sender,
+                config,
+                max_tokens: limits.max_tokens,
+            },
+            worker,
+        ))
     }
 
     /// Validates a request and queues it without blocking on capacity.
     pub fn submit(&self, request: GenerateRequest) -> Result<Ticket, GenerateError> {
+        if request.max_tokens > self.max_tokens {
+            return Err(GenerateError::TokenLimit {
+                max: self.max_tokens,
+            });
+        }
         let input = request
             .prompt_tokens(self.config)
             .map_err(GenerateError::Invalid)?;

@@ -459,8 +459,12 @@ pub fn serve(
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         stream.set_write_timeout(Some(Duration::from_secs(10)))?;
         if active.load(Ordering::Relaxed) >= max_connections.get() {
-            let _ = Response::text(Status::ServiceUnavailable, "too many connections")
-                .write(&mut stream, true);
+            let _ = Response::error(
+                Status::ServiceUnavailable,
+                "connection_limit",
+                "too many connections",
+            )
+            .write(&mut stream, true);
             continue;
         }
         active.fetch_add(1, Ordering::Relaxed);
