@@ -154,7 +154,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `generate_greedy` selects the highest logit. `generate` also supports seeded temperature and top-k sampling. Both return the new token IDs and enforce the configured context length. The KV cache is deferred. Generation recomputes the prefix without recording gradients.
 
-Synapse stores projection weights as `[out_features, in_features]` and embeddings as `[vocab_size, d_model]`. Neuron reads these rows with GGUF dimensions listed in the reverse order. M8 will add export and Neuron support for this GPT's learned positions, LayerNorm and GELU.
+Synapse stores projection weights as `[out_features, in_features]` and embeddings as `[vocab_size, d_model]`. Neuron reads these rows with GGUF dimensions listed in the reverse order. Use `synapse export <checkpoint> <model.gguf>` to write an inference model. See the [GGUF export format and parity check](docs/neuron-export.md).
 
 ```rust
 use synapse::nn::{Gpt, GptConfig, Module, Sampling, cross_entropy};

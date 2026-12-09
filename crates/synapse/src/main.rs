@@ -2,6 +2,7 @@ use std::{error::Error, ffi::OsString, io, path::PathBuf, str::FromStr, time::In
 
 use synapse::{
     data::{ByteTokenizer, TextDataset},
+    export::save_neuron,
     nn::{Gpt, GptConfig},
     optim::{AdamWConfig, WarmupCosine},
     train::{Checkpoint, TrainConfig, Trainer},
@@ -11,6 +12,7 @@ const HELP: &str = "Usage
   synapse train <corpus> <checkpoint> [--steps N] [--eval-every N]
                 [--seed N] [--batch-size N] [--accumulation N] [--resume]
   synapse sample <checkpoint> <prompt> <new-tokens>
+  synapse export <checkpoint> <model.gguf>
   synapse bench [measured-steps]
 
 Train a byte-level GPT on a text file. The last tenth of the file is held out.
@@ -130,7 +132,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1).peekable();
     let command = args.next().unwrap_or_else(|| OsString::from("help"));
     match command.to_str() {
-        Some("train" | "sample" | "bench")
+        Some("train" | "sample" | "export" | "bench")
             if args
                 .peek()
                 .is_some_and(|flag| flag == "--help" || flag == "-h") =>
@@ -140,6 +142,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         Some("train") => train(TrainArgs::parse(args)?),
         Some("sample") => sample(args),
+        Some("export") => export(args),
         Some("bench") => benchmark(args),
         Some("help" | "--help" | "-h") => {
             print!("{HELP}");
@@ -248,6 +251,19 @@ fn sample(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>
         ByteTokenizer::decode(&continuation).expect("the byte vocabulary guarantees valid IDs"),
     );
     println!("{}", String::from_utf8_lossy(&bytes));
+    Ok(())
+}
+
+fn export(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
+    let checkpoint = PathBuf::from(required(args.next(), "checkpoint path")?);
+    let output = PathBuf::from(required(args.next(), "GGUF output path")?);
+    if args.next().is_some() {
+        return Err(invalid("export takes a checkpoint and a GGUF output path").into());
+    }
+    let model = load_checkpoint(&checkpoint)?.into_model();
+    save_neuron(&model, &output)
+        .map_err(|error| format!("could not export {}: {error}", output.display()))?;
+    println!("exported {}", output.display());
     Ok(())
 }
 

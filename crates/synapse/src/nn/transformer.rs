@@ -1,4 +1,7 @@
-use super::{CausalSelfAttention, LayerNorm, Linear, Module, Parameter, prefix_parameters};
+use super::{
+    CausalSelfAttention, GPT_LAYER_NORM_EPSILON, LayerNorm, Linear, Module, Parameter,
+    prefix_parameters,
+};
 use crate::{Tensor, TensorError, rng::SplitMix64};
 
 /// A pre-LayerNorm transformer block with causal attention and a GELU MLP.
@@ -21,9 +24,9 @@ impl TransformerBlock {
     ) -> Result<Self, TensorError> {
         let mut rng = SplitMix64(seed);
         Ok(Self {
-            attention_norm: LayerNorm::new(d_model, 1e-5)?,
+            attention_norm: LayerNorm::new(d_model, GPT_LAYER_NORM_EPSILON)?,
             attention: CausalSelfAttention::new(d_model, heads, rng.next_u64())?,
-            mlp_norm: LayerNorm::new(d_model, 1e-5)?,
+            mlp_norm: LayerNorm::new(d_model, GPT_LAYER_NORM_EPSILON)?,
             mlp_up: Linear::new(d_model, mlp_width, true, rng.next_u64())?,
             mlp_down: Linear::new(mlp_width, d_model, true, rng.next_u64())?,
         })

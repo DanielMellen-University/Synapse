@@ -1,15 +1,15 @@
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
-    io::{self, BufReader, BufWriter, Read, Seek, Write},
+    fs::File,
+    io::{self, BufReader, Read, Seek, Write},
     path::Path,
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use super::{TrainConfig, TrainError, Trainer};
 use crate::{
     Tensor,
     data::{BatchSampler, TextDataset},
+    file::write_atomic,
     nn::{Gpt, GptConfig, Module},
     optim::{AdamW, AdamWConfig, AdamWParameterState, WarmupCosine},
 };
@@ -153,40 +153,7 @@ impl Trainer<'_> {
     /// Saves a checkpoint at an optimizer step boundary using a temporary sibling file.
     /// The destination is replaced only after the new checkpoint is flushed and synced.
     pub fn save_checkpoint(&self, path: impl AsRef<Path>) -> Result<(), TrainError> {
-        static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
-        let path = path.as_ref();
-        if path.file_name().is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "checkpoint path needs a filename",
-            )
-            .into());
-        }
-        let (temporary, file) = loop {
-            let serial = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
-            let candidate =
-                path.with_file_name(format!(".synapse-{}-{serial}.tmp", std::process::id()));
-            if candidate == path {
-                continue;
-            }
-            match File::create_new(&candidate) {
-                Ok(file) => break (candidate, file),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error.into()),
-            }
-        };
-        let result = (|| {
-            let mut writer = BufWriter::new(file);
-            self.write_checkpoint(&mut writer)?;
-            writer.flush()?;
-            writer.get_ref().sync_all()?;
-            drop(writer);
-            fs::rename(&temporary, path)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result?;
+        write_atomic(path.as_ref(), true, |writer| self.write_checkpoint(writer))?;
         Ok(())
     }
 

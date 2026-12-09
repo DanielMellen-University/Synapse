@@ -23,6 +23,8 @@ pub use parameter::Parameter;
 pub use sampling::Sampling;
 pub use transformer::TransformerBlock;
 
+pub(crate) const GPT_LAYER_NORM_EPSILON: f32 = 1e-5;
+
 /// A differentiable forward pass with registered trainable parameters.
 ///
 /// Implementations register parameters by returning them from both named
