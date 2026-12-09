@@ -10,12 +10,14 @@ mod init;
 mod layer_norm;
 mod linear;
 mod parameter;
+mod transformer;
 
 pub use attention::CausalSelfAttention;
 pub use embedding::Embedding;
 pub use layer_norm::LayerNorm;
 pub use linear::Linear;
 pub use parameter::Parameter;
+pub use transformer::TransformerBlock;
 
 /// A differentiable forward pass with registered trainable parameters.
 ///
