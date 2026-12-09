@@ -174,11 +174,20 @@ impl Request {
         {
             return Err(RequestError::bad("ambiguous HTTP body length"));
         }
-        if self.header("transfer-encoding").is_some() {
-            return Err(RequestError::new(
-                Status::NotImplemented,
-                "request transfer encoding is unsupported",
-            ));
+        if let Some(encoding) = self.header("transfer-encoding") {
+            let count = self
+                .headers
+                .iter()
+                .filter(|(key, _)| key == "transfer-encoding")
+                .count();
+            if count != 1 || !encoding.eq_ignore_ascii_case("chunked") {
+                return Err(RequestError::new(
+                    Status::NotImplemented,
+                    "unsupported request transfer encoding",
+                ));
+            }
+            self.body = read_chunks(reader, limit)?;
+            return Ok(());
         }
         let length = match length {
             None => 0,
@@ -242,6 +251,51 @@ fn read_line(
             };
             line.truncate(len);
             return Ok(Some(line));
+        }
+    }
+}
+
+fn read_chunks(reader: &mut impl BufRead, limit: usize) -> Result<Vec<u8>, RequestError> {
+    let mut body = Vec::new();
+    let mut budget = 16 * 1024;
+    loop {
+        let line = read_line(reader, &mut budget)?
+            .ok_or_else(|| RequestError::bad("missing chunk size"))?;
+        let size = line.split(|&byte| byte == b';').next().unwrap();
+        if size.is_empty()
+            || !size.iter().all(u8::is_ascii_hexdigit)
+            || line
+                .iter()
+                .any(|byte| byte.is_ascii_control() && *byte != b'\t')
+        {
+            return Err(RequestError::bad("invalid chunk size"));
+        }
+        let size =
+            usize::from_str_radix(std::str::from_utf8(size).unwrap(), 16).unwrap_or(usize::MAX);
+        if size == 0 {
+            loop {
+                let trailer = read_line(reader, &mut budget)?
+                    .ok_or_else(|| RequestError::bad("missing end of chunked request"))?;
+                if trailer.is_empty() {
+                    return Ok(body);
+                }
+                parse_header(&trailer)?;
+            }
+        }
+        let start = body.len();
+        let end = start.saturating_add(size);
+        if end > limit {
+            return Err(RequestError::new(
+                Status::PayloadTooLarge,
+                "request body exceeds byte limit",
+            ));
+        }
+        body.resize(end, 0);
+        reader.read_exact(&mut body[start..])?;
+        let mut end_of_chunk = [0; 2];
+        reader.read_exact(&mut end_of_chunk)?;
+        if end_of_chunk != *b"\r\n" {
+            return Err(RequestError::bad("missing CRLF after chunk data"));
         }
     }
 }
@@ -433,6 +487,20 @@ mod tests {
                 Status::BadRequest
             );
         }
+    }
+
+    #[test]
+    fn reads_chunked_bodies_and_trailers_without_consuming_the_next_request() {
+        let wire = b"POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nhey\r\n1;x=value\r\n!\r\n0\r\nX-Test: ignored\r\n\r\nGET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        let mut wire = &wire[..];
+        assert_eq!(Request::read(&mut wire).unwrap().unwrap().body, b"hey!");
+        assert_eq!(Request::read(&mut wire).unwrap().unwrap().method, "GET");
+        let malformed =
+            b"POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nheyXX";
+        assert_eq!(
+            Request::read(&mut &malformed[..]).unwrap_err().status,
+            Status::BadRequest
+        );
     }
 
     #[test]
