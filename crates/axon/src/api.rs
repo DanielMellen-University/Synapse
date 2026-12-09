@@ -12,6 +12,17 @@ use crate::{
 /// Routes one HTTP request to the generation API.
 pub fn route(engine: &Engine, request: Request) -> Response {
     let path = request.target.split('?').next().unwrap_or_default();
+    if matches!(path, "/health" | "/stats") {
+        if request.method != "GET" {
+            return Response::error(
+                Status::MethodNotAllowed,
+                "method_not_allowed",
+                "use GET for health and stats",
+            );
+        }
+        let stats = engine.stats();
+        return Response::json(Status::Ok, &stats).expect("scheduler stats are JSON serializable");
+    }
     if path != "/generate" {
         return Response::error(Status::NotFound, "not_found", "route not found");
     }

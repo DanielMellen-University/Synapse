@@ -181,3 +181,32 @@ fn token_and_context_overflows_return_clear_json_errors() {
     drop(engine);
     worker.join().unwrap();
 }
+
+#[test]
+fn health_and_stats_report_worker_counts_after_generation() {
+    let (engine, worker) = Engine::spawn(
+        Model::from_gpt(Gpt::new(CONFIG, 19).unwrap()),
+        2.try_into().unwrap(),
+        4.try_into().unwrap(),
+    )
+    .unwrap();
+    let payload = serde_json::from_str(r#"{"prompt":"hello","max_tokens":7}"#).unwrap();
+    engine.submit(payload).unwrap().finish().unwrap();
+    for path in ["/health", "/stats"] {
+        let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let request = Request::read(&mut request.as_bytes()).unwrap().unwrap();
+        let mut wire = Vec::new();
+        api::route(&engine, request).write(&mut wire, true).unwrap();
+        let (_, body) = std::str::from_utf8(&wire)
+            .unwrap()
+            .split_once("\r\n\r\n")
+            .unwrap();
+        let stats: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(stats["queue_depth"], 0);
+        assert_eq!(stats["active_batch_size"], 0);
+        assert_eq!(stats["generated_tokens"], 7);
+        assert!(stats["tokens_per_second"].as_f64().unwrap() > 0.0);
+    }
+    drop(engine);
+    worker.join().unwrap();
+}
