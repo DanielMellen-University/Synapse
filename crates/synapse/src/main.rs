@@ -10,11 +10,13 @@ use synapse::{
 const HELP: &str = "Usage
   synapse train <corpus> <checkpoint> [--steps N] [--eval-every N]
                 [--seed N] [--batch-size N] [--accumulation N] [--resume]
+  synapse sample <checkpoint> <prompt> <new-tokens>
 
 Train a byte-level GPT on a text file. The last tenth of the file is held out.
 Defaults are 32 steps, validation every 8 steps, seed 47, batch size 2, and
 one batch per update. With --resume, --steps is the total number of updates
 and training settings are taken from the checkpoint.
+Sampling uses greedy decoding within the context length saved in the checkpoint.
 ";
 
 const MODEL: GptConfig = GptConfig {
@@ -113,6 +115,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1);
     match args.next() {
         Some(command) if command == "train" => train(TrainArgs::parse(args)?),
+        Some(command) if command == "sample" => sample(args),
         Some(command) if command != "--help" && command != "-h" && command != "help" => {
             Err(invalid(format!("unknown command {command:?}; see synapse --help")).into())
         }
@@ -150,6 +153,29 @@ fn train(args: TrainArgs) -> Result<(), Box<dyn Error>> {
         .save_checkpoint(&args.checkpoint)
         .map_err(|error| format!("could not save {}: {error}", args.checkpoint.display()))?;
     println!("saved checkpoint {}", args.checkpoint.display());
+    Ok(())
+}
+
+fn sample(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
+    let path = PathBuf::from(required(args.next(), "checkpoint path")?);
+    let prompt = required(args.next(), "prompt")?
+        .into_string()
+        .map_err(|_| invalid("prompt must be UTF-8"))?;
+    let tokens = number(args.next(), "new-tokens")?;
+    if args.next().is_some() {
+        return Err(invalid("sample takes a checkpoint, prompt, and number of tokens").into());
+    }
+    let model = load_checkpoint(&path)?.into_model();
+    if model.config().vocab_size != ByteTokenizer::VOCAB_SIZE {
+        return Err(invalid("sample requires a byte vocabulary").into());
+    }
+    let ids = ByteTokenizer::encode(prompt.as_bytes());
+    let continuation = model.generate_greedy(&ids, tokens)?;
+    let mut bytes = prompt.into_bytes();
+    bytes.extend(
+        ByteTokenizer::decode(&continuation).expect("the byte vocabulary guarantees valid IDs"),
+    );
+    println!("{}", String::from_utf8_lossy(&bytes));
     Ok(())
 }
 
