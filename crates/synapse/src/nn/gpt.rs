@@ -2,7 +2,7 @@ use super::{
     Embedding, LayerNorm, Linear, Module, Parameter, TransformerBlock, init::SplitMix64,
     prefix_parameters,
 };
-use crate::{Tensor, TensorError};
+use crate::{Tensor, TensorError, no_grad};
 
 /// Dimensions of a GPT with learned absolute positions and full multi-head attention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +96,55 @@ impl Gpt {
         self.config
     }
 
+    /// Returns `new_tokens` greedy continuation IDs, excluding the prompt.
+    /// Each step evaluates the full prefix without recording gradients.
+    /// The combined length must fit within the configured context.
+    pub fn generate_greedy(
+        &self,
+        prompt: &[usize],
+        new_tokens: usize,
+    ) -> Result<Vec<usize>, TensorError> {
+        self.generate_with(prompt, new_tokens, greedy_token)
+    }
+
+    fn generate_with(
+        &self,
+        prompt: &[usize],
+        new_tokens: usize,
+        mut select: impl FnMut(&[f32]) -> usize,
+    ) -> Result<Vec<usize>, TensorError> {
+        if prompt.is_empty() {
+            return Err(TensorError::EmptyPrompt);
+        }
+        let total = prompt.len().saturating_add(new_tokens);
+        let max = self.config.context_length;
+        if total > max {
+            return Err(TensorError::ContextLength { length: total, max });
+        }
+        let vocab_size = self.config.vocab_size;
+        if let Some(&index) = prompt.iter().find(|&&token| token >= vocab_size) {
+            return Err(TensorError::GatherIndex {
+                index,
+                rows: vocab_size,
+            });
+        }
+
+        no_grad(|| {
+            let mut tokens = Vec::with_capacity(total);
+            tokens.extend_from_slice(prompt);
+            for _ in 0..new_tokens {
+                let logits = self.forward(&tokens)?;
+                let values = logits.as_slice().expect("GPT returns contiguous logits");
+                let row = &values[values.len() - vocab_size..];
+                if let Some(token) = row.iter().position(|value| !value.is_finite()) {
+                    return Err(TensorError::NonFiniteLogit { token });
+                }
+                tokens.push(select(row));
+            }
+            Ok(tokens.split_off(prompt.len()))
+        })
+    }
+
     /// Returns `[batch, sequence, vocab_size]` logits for row-major token IDs.
     /// Each sequence starts at position zero and attends only within its own row.
     pub fn forward_batch(
@@ -187,6 +236,16 @@ impl Module<[usize]> for Gpt {
     }
 }
 
+fn greedy_token(logits: &[f32]) -> usize {
+    let mut best = 0;
+    for (token, &value) in logits.iter().enumerate().skip(1) {
+        if value > logits[best] {
+            best = token;
+        }
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,6 +260,39 @@ mod tests {
             mlp_ratio: 2,
             tie_embeddings: false,
         }
+    }
+
+    #[test]
+    fn greedy_generation_picks_the_lowest_id_on_ties_and_validates_the_prompt() {
+        let mut model = Gpt::new(config(), 9).unwrap();
+        let head = model
+            .lm_head
+            .as_mut()
+            .unwrap()
+            .parameters_mut()
+            .pop()
+            .unwrap();
+        head.replace(Tensor::zeros(&[5, 4]).unwrap()).unwrap();
+        assert_eq!(model.generate_greedy(&[3, 2], 2).unwrap(), [0, 0]);
+        assert!(model.generate_greedy(&[3], 0).unwrap().is_empty());
+        assert_eq!(model.generate_greedy(&[], 1), Err(TensorError::EmptyPrompt));
+        assert_eq!(
+            model.generate_greedy(&[5], 0),
+            Err(TensorError::GatherIndex { index: 5, rows: 5 })
+        );
+        assert_eq!(
+            model.generate_greedy(&[3], usize::MAX),
+            Err(TensorError::ContextLength {
+                length: usize::MAX,
+                max: 4
+            })
+        );
+        assert!(
+            model
+                .parameters()
+                .iter()
+                .all(|parameter| parameter.grad().is_none())
+        );
     }
 
     #[test]

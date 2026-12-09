@@ -57,6 +57,10 @@ pub enum TensorError {
     InvalidGptConfig { message: &'static str },
     /// A sequence exceeds the configured context length.
     ContextLength { length: usize, max: usize },
+    /// Generation requires at least one prompt token.
+    EmptyPrompt,
+    /// A sampling logit must be finite.
+    NonFiniteLogit { token: usize },
     /// An index has the wrong rank or a component is out of bounds.
     InvalidIndex {
         index: Vec<usize>,
@@ -135,6 +139,8 @@ impl fmt::Display for TensorError {
             Self::ContextLength { length, max } => {
                 write!(f, "sequence length {length} exceeds context length {max}")
             }
+            Self::EmptyPrompt => f.write_str("generation requires at least one prompt token"),
+            Self::NonFiniteLogit { token } => write!(f, "logit for token {token} is not finite"),
             Self::InvalidIndex { index, shape } => {
                 write!(f, "index {index:?} is invalid for shape {shape:?}")
             }
