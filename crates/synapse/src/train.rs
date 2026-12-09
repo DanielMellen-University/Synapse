@@ -13,6 +13,8 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrainConfig {
     pub batch_size: usize,
+    /// Number of equally sized batches averaged before each update.
+    pub accumulation_steps: usize,
     pub max_grad_norm: f32,
     pub schedule: WarmupCosine,
 }
@@ -125,7 +127,7 @@ impl<'a> Trainer<'a> {
         self.completed_steps
     }
 
-    /// Runs one AdamW update after clipping the batch gradients.
+    /// Runs one AdamW update after averaging and clipping the batch gradients.
     pub fn step(&mut self) -> Result<StepMetrics, TrainError> {
         let next_step = self
             .completed_steps
@@ -136,20 +138,25 @@ impl<'a> Trainer<'a> {
         let mut sampler = self.sampler;
         self.model.zero_grad();
 
-        let batch_loss = self.batch_loss(Split::Train, &mut sampler)?;
-        let loss = f64::from(loss_value(&batch_loss)?);
-        batch_loss.backward()?;
+        let mut loss = 0.0;
+        let accumulation = self.config.accumulation_steps;
+        let gradient_seed = Tensor::scalar(1.0 / accumulation as f32);
+        for _ in 0..accumulation {
+            let batch_loss = self.batch_loss(Split::Train, &mut sampler)?;
+            loss += f64::from(loss_value(&batch_loss)?);
+            batch_loss.backward_with(&gradient_seed)?;
+        }
         clip_grad_norm(&self.model.parameters(), self.config.max_grad_norm)?;
         self.optimizer.set_learning_rate(learning_rate)?;
         self.optimizer.step(self.model.named_parameters_mut())?;
 
         self.sampler = sampler;
         self.completed_steps = next_step;
-        let tokens = self.config.batch_size * self.model.config().context_length;
+        let tokens = self.config.batch_size * self.model.config().context_length * accumulation;
         let elapsed = start.elapsed().as_secs_f64().max(f64::EPSILON);
         Ok(StepMetrics {
             step: next_step,
-            loss,
+            loss: loss / accumulation as f64,
             learning_rate,
             tokens_per_second: tokens as f64 / elapsed,
         })
@@ -176,9 +183,12 @@ impl<'a> Trainer<'a> {
             .config
             .batch_size
             .checked_mul(model.context_length)
+            .and_then(|tokens| tokens.checked_mul(self.config.accumulation_steps))
             .is_none_or(|tokens| tokens == 0)
         {
-            return Err(TrainError::InvalidConfig("invalid batch size"));
+            return Err(TrainError::InvalidConfig(
+                "invalid batch size or accumulation count",
+            ));
         }
         if !self.config.max_grad_norm.is_finite() || self.config.max_grad_norm < 0.0 {
             return Err(TrainError::InvalidConfig(
