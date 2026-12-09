@@ -4,7 +4,14 @@ use std::{
     error::Error,
     fmt,
     io::{self, BufRead, BufReader, Write},
-    net::TcpStream,
+    net::{TcpListener, TcpStream},
+    num::NonZeroUsize,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::Duration,
 };
 
 /// A response status and its standard reason phrase.
@@ -293,6 +300,42 @@ impl Response {
         )?;
         writer.write_all(&self.body)?;
         writer.flush()
+    }
+}
+
+/// Accepts TCP connections and dispatches requests to the shared handler.
+pub fn serve(
+    listener: TcpListener,
+    max_connections: NonZeroUsize,
+    handle: impl Fn(Request) -> Response + Send + Sync + 'static,
+) -> io::Result<()> {
+    let active = Arc::new(AtomicUsize::new(0));
+    let handle = Arc::new(handle);
+    for stream in listener.incoming() {
+        let mut stream = stream?;
+        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+        if active.load(Ordering::Relaxed) >= max_connections.get() {
+            let _ = Response::text(Status::ServiceUnavailable, "too many connections")
+                .write(&mut stream, true);
+            continue;
+        }
+        active.fetch_add(1, Ordering::Relaxed);
+        let connection = ConnectionCount(Arc::clone(&active));
+        let handle = Arc::clone(&handle);
+        thread::Builder::new().spawn(move || {
+            let _connection = connection;
+            let _ = serve_connection(stream, |request| handle(request));
+        })?;
+    }
+    Ok(())
+}
+
+struct ConnectionCount(Arc<AtomicUsize>);
+
+impl Drop for ConnectionCount {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
