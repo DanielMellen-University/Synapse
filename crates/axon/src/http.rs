@@ -133,6 +133,18 @@ impl Request {
             headers,
             body: Vec::new(),
         };
+        let mut hosts = request.headers.iter().filter(|(name, _)| name == "host");
+        if hosts.next().is_none_or(|(_, value)| {
+            value.is_empty()
+                || value
+                    .bytes()
+                    .any(|byte| !byte.is_ascii_graphic() || b",/\\@?#".contains(&byte))
+        }) || hosts.next().is_some()
+        {
+            return Err(RequestError::bad(
+                "HTTP/1.1 requires exactly one valid Host header",
+            ));
+        }
         request.read_body(reader, 1024 * 1024)?;
         Ok(Some(request))
     }
@@ -176,6 +188,15 @@ impl Request {
         self.body.resize(length, 0);
         reader.read_exact(&mut self.body)?;
         Ok(())
+    }
+
+    /// Returns whether the client requested closure after this response.
+    pub fn wants_close(&self) -> bool {
+        self.headers
+            .iter()
+            .filter(|(name, _)| name == "connection")
+            .flat_map(|(_, value)| value.split(','))
+            .any(|token| token.trim().eq_ignore_ascii_case("close"))
     }
 
     /// Returns the first value for a case-insensitive header name.
@@ -326,6 +347,24 @@ mod tests {
             assert_eq!(
                 Request::read(&mut wire.as_bytes()).unwrap_err().status,
                 status
+            );
+        }
+    }
+
+    #[test]
+    fn requires_one_host_and_honors_any_close_directive() {
+        let mut wire = &b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\nConnection: other, ClOsE\r\n\r\n"[..];
+        assert!(Request::read(&mut wire).unwrap().unwrap().wants_close());
+        for headers in [
+            "",
+            "Host: \r\n",
+            "Host: one\r\nHost: two\r\n",
+            "Host: a, b\r\n",
+        ] {
+            let wire = format!("GET / HTTP/1.1\r\n{headers}\r\n");
+            assert_eq!(
+                Request::read(&mut wire.as_bytes()).unwrap_err().status,
+                Status::BadRequest
             );
         }
     }
