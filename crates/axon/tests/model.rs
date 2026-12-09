@@ -38,6 +38,13 @@ fn checkpoint_logits_match_the_trained_model() {
     trainer.step().unwrap();
     trainer.save_checkpoint(&path).unwrap();
     let model = Model::load(&path).unwrap();
+    let mut checkpoint = fs::read(&path).unwrap();
+    checkpoint.pop().unwrap();
+    fs::write(&path, &checkpoint).unwrap();
+    assert!(Model::load(&path).is_err());
+    checkpoint.extend([0, 0]);
+    fs::write(&path, &checkpoint).unwrap();
+    assert!(Model::load(&path).is_err());
     fs::remove_file(path).unwrap();
     let ids = [104, 101, 108, 108, 111];
     assert_eq!(model.config(), config);

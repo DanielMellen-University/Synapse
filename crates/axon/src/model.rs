@@ -17,7 +17,7 @@ impl Model {
     /// Loads a Synapse training checkpoint.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, TrainError> {
         Ok(Self {
-            gpt: Checkpoint::load(path)?.into_model(),
+            gpt: Checkpoint::load_model(path)?,
         })
     }
 
