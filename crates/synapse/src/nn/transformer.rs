@@ -31,6 +31,12 @@ impl TransformerBlock {
             mlp_down: Linear::new(mlp_width, d_model, true, rng.next_u64())?,
         })
     }
+
+    fn feed_forward(&self, attended: &Tensor) -> Result<Tensor, TensorError> {
+        let normalized = self.mlp_norm.forward(attended)?;
+        let hidden = self.mlp_up.forward(&normalized)?.gelu();
+        attended.add(&self.mlp_down.forward(&hidden)?)
+    }
 }
 
 impl Module for TransformerBlock {
@@ -38,9 +44,7 @@ impl Module for TransformerBlock {
     fn forward(&self, input: &Tensor) -> Result<Tensor, TensorError> {
         let normalized = self.attention_norm.forward(input)?;
         let attended = input.add(&self.attention.forward(&normalized)?)?;
-        let normalized = self.mlp_norm.forward(&attended)?;
-        let hidden = self.mlp_up.forward(&normalized)?.gelu();
-        attended.add(&self.mlp_down.forward(&hidden)?)
+        self.feed_forward(&attended)
     }
 
     fn named_parameters(&self) -> Vec<(String, &Parameter)> {
