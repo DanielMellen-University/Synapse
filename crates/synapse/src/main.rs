@@ -206,7 +206,26 @@ fn benchmark(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Err
         rayon::current_num_threads(),
         tokens / seconds,
     );
+    match peak_resident_kib() {
+        Some(kib) => println!("peak_rss_kib={kib}"),
+        None => println!("peak_rss_kib=unavailable"),
+    }
     Ok(())
+}
+
+fn peak_resident_kib() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let value = status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))?;
+        value.trim().strip_suffix(" kB")?.trim().parse().ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
 }
 
 fn sample(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
