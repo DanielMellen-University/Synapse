@@ -19,15 +19,56 @@ impl Tensor {
 
     fn matmul_with_kernel(&self, right: &Self, kernel: Kernel) -> Result<Self, TensorError> {
         let [rows, depth, columns] = self.matmul_dimensions(right)?;
-        let shape = [rows, columns];
-        let (strides, len) = dense_layout(&shape)?;
+        self.multiply_batches(right, &[rows, columns], depth, kernel)
+    }
+
+    /// Multiplies the trailing matrices of two tensors with identical batch shapes.
+    ///
+    /// Shapes `[..., rows, depth]` and `[..., depth, columns]` produce
+    /// `[..., rows, columns]`. The same kernels as [`Tensor::matmul`] are used.
+    pub fn batched_matmul(&self, right: &Self) -> Result<Self, TensorError> {
+        let (left_batch, rows, depth, columns) = match (self.shape(), right.shape()) {
+            ([left_batch @ .., rows, depth], [right_batch @ .., right_depth, columns])
+                if left_batch == right_batch && depth == right_depth =>
+            {
+                (left_batch, *rows, *depth, *columns)
+            }
+            _ => {
+                return Err(TensorError::BatchedMatmulShape {
+                    left: self.shape.clone(),
+                    right: right.shape.clone(),
+                });
+            }
+        };
+        let mut shape = left_batch.to_vec();
+        shape.extend([rows, columns]);
+        let output = self.multiply_batches(right, &shape, depth, Kernel::detect())?;
+        Ok(self.record_matmul(right, output))
+    }
+
+    fn multiply_batches(
+        &self,
+        right: &Self,
+        shape: &[usize],
+        depth: usize,
+        kernel: Kernel,
+    ) -> Result<Self, TensorError> {
+        let (strides, len) = dense_layout(shape)?;
         let mut data = vec![0.0; len];
         if len != 0 && depth != 0 {
+            let rows = shape[shape.len() - 2];
+            let columns = shape[shape.len() - 1];
             let left = row_major_data(self);
             let right = row_major_data(right);
-            multiply_matrix(&mut data, &left, &right, depth, columns, kernel);
+            for ((output, left), right) in data
+                .chunks_exact_mut(rows * columns)
+                .zip(left.chunks_exact(rows * depth))
+                .zip(right.chunks_exact(depth * columns))
+            {
+                multiply_matrix(output, left, right, depth, columns, kernel);
+            }
         }
-        Ok(Self::from_dense_parts(&shape, strides, data))
+        Ok(Self::from_dense_parts(shape, strides, data))
     }
 
     /// Multiplies two rank-two tensors with a scalar dot product for each output.
@@ -58,11 +99,14 @@ impl Tensor {
         output.record([self, right], |_| {
             let left = self.detach();
             let right = right.detach();
+            let row_axis = left.rank() - 2;
+            let column_axis = left.rank() - 1;
             move |index, gradient| {
                 if index == 0 {
-                    gradient.matmul(&right.transpose(0, 1)?)
+                    gradient.batched_matmul(&right.transpose(row_axis, column_axis)?)
                 } else {
-                    left.transpose(0, 1)?.matmul(gradient)
+                    left.transpose(row_axis, column_axis)?
+                        .batched_matmul(gradient)
                 }
             }
         })
@@ -168,6 +212,62 @@ mod tests {
                 .sum_tensor()
                 .backward()
                 .unwrap();
+            for input in [&left, &right] {
+                let gradient = input.grad().unwrap();
+                assert_eq!(gradient.shape(), input.shape());
+                assert!(gradient.values().all(|value| value == 0.0));
+            }
+        }
+    }
+
+    #[test]
+    fn multiplies_each_batch_independently() {
+        let left = Tensor::from_vec(&[2, 1, 1, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let right = Tensor::from_vec(&[2, 1, 2, 1], vec![5.0, 6.0, 7.0, 8.0]).unwrap();
+        let product = left.batched_matmul(&right).unwrap();
+        assert_eq!(product.shape(), &[2, 1, 1, 1]);
+        assert_eq!(product.to_vec(), [17.0, 53.0]);
+        assert!(matches!(
+            left.batched_matmul(&right.reshape(&[1, 2, 2, 1]).unwrap()),
+            Err(TensorError::BatchedMatmulShape { .. })
+        ));
+        assert!(matches!(
+            left.batched_matmul(&right.transpose(2, 3).unwrap()),
+            Err(TensorError::BatchedMatmulShape { .. })
+        ));
+    }
+
+    #[test]
+    fn batched_matmul_checks_both_gradients_through_strided_views() {
+        let left = patterned_matrix(2, 6, 27).reshape(&[2, 3, 2]).unwrap();
+        let right = patterned_matrix(2, 6, 28).reshape(&[2, 2, 3]).unwrap();
+        let weights = patterned_matrix(2, 4, 29).reshape(&[2, 2, 2]).unwrap();
+        gradcheck(
+            &[left, right],
+            |x| {
+                let product = x[0]
+                    .transpose(1, 2)?
+                    .batched_matmul(&x[1].transpose(1, 2)?)?;
+                Ok(product.multiply(&weights)?.sum_tensor())
+            },
+            GradCheckOptions::default(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn batched_matmul_handles_empty_batch_and_inner_dimensions() {
+        for (left, right, output) in [
+            ([0, 2, 3], [0, 3, 4], [0, 2, 4]),
+            ([2, 2, 0], [2, 0, 4], [2, 2, 4]),
+            ([2, 2, 3], [2, 3, 0], [2, 2, 0]),
+        ] {
+            let left = Tensor::ones(&left).unwrap().with_grad();
+            let right = Tensor::ones(&right).unwrap().with_grad();
+            let product = left.batched_matmul(&right).unwrap();
+            assert_eq!(product.shape(), &output);
+            assert!(product.values().all(|value| value == 0.0));
+            product.sum_tensor().backward().unwrap();
             for input in [&left, &right] {
                 let gradient = input.grad().unwrap();
                 assert_eq!(gradient.shape(), input.shape());

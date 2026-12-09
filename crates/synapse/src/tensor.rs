@@ -66,6 +66,8 @@ pub enum TensorError {
     BroadcastShape { left: Vec<usize>, right: Vec<usize> },
     /// Matrix multiplication requires two rank-two tensors with matching inner dimensions.
     MatmulShape { left: Vec<usize>, right: Vec<usize> },
+    /// Batched matrix multiplication requires matching batch and inner dimensions.
+    BatchedMatmulShape { left: Vec<usize>, right: Vec<usize> },
     /// Mean and maximum require at least one element on the reduced dimension.
     EmptyReduction,
     /// Cross-entropy requires a nonempty last dimension of classes.
@@ -140,6 +142,10 @@ impl fmt::Display for TensorError {
                     "cannot multiply matrices with shapes {left:?} and {right:?}"
                 )
             }
+            Self::BatchedMatmulShape { left, right } => write!(
+                f,
+                "cannot multiply batches of matrices with shapes {left:?} and {right:?}"
+            ),
             Self::EmptyReduction => f.write_str("reduction requires at least one element"),
             Self::ClassShape { shape } => {
                 write!(
