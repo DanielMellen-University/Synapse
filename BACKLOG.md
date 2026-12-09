@@ -14,10 +14,10 @@ Axon is a new crate in this repo that loads a GPT trained with Synapse and answe
 6. **Generate endpoint (done).** POST with prompt and settings, returns generated text as JSON. Done when a fixed seed returns the same tokens as Synapse generate.
 7. **Continuous batching scheduler (done).** Each token step, adds waiting requests to the running batch and removes finished ones. Done when a request that arrives mid-generation joins the batch and its output is correct.
 8. **Per-request KV slots (done).** Gives each request its own cache space and frees it when the request ends. Done when a finished request's slot is reused and never leaks into the next request.
-9. **Streaming responses.** Sends each token as it is generated with chunked transfer encoding. Done when `curl -N` shows tokens arriving one at a time.
-10. **Sampling controls.** Temperature, top-k and seed in the request. Done when seeded requests repeat exactly, and settings match Synapse sampling.
-11. **Limits and errors.** Max tokens, max context, queue limit, timeouts, JSON error format. Done when over-limit requests get a clear JSON error and slow clients are dropped.
-12. **Health and stats endpoint.** Reports queue depth, active batch size and tokens per second. Done when reported counts match the scheduler in a test.
+9. **Streaming responses (done).** Sends each token as it is generated with chunked transfer encoding. Done when `curl -N` shows tokens arriving one at a time.
+10. **Sampling controls (done).** Temperature, top-k and seed in the request. Done when seeded requests repeat exactly, and settings match Synapse sampling.
+11. **Limits and errors (done).** Max tokens, max context, queue limit, timeouts, JSON error format. Done when over-limit requests get a clear JSON error and slow clients are dropped.
+12. **Health and stats endpoint (done).** Reports queue depth, active batch size and tokens per second. Done when reported counts match the scheduler in a test.
 13. **Benchmarks.** Throughput and latency, one request at a time against continuous batching. Done when a benchmark prints both numbers for a fixed workload.
 14. **Docs and demo.** README section, API reference, plain-English design doc, demo script. Done when someone can start the server and send a request from the README alone.
 15. **Graceful shutdown.** Finishes in-flight requests before exiting on Ctrl+C. Done when a test sends Ctrl+C during generation and every request still gets its full answer.

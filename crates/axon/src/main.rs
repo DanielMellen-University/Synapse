@@ -1,6 +1,10 @@
-use std::{error::Error, io, net::TcpListener, num::NonZeroUsize, path::PathBuf};
+use std::{error::Error, io, net::TcpListener, path::PathBuf};
 
-use axon::{Model, api, engine::Engine, http};
+use axon::{
+    Model, api,
+    engine::{Engine, EngineLimits},
+    http,
+};
 
 fn main() {
     if let Err(error) = run() {
@@ -27,11 +31,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         })?;
     let listener = TcpListener::bind(address)?;
     let model = Model::load(PathBuf::from(path))?;
-    let (engine, worker) = Engine::spawn(
-        model,
-        NonZeroUsize::new(4).unwrap(),
-        NonZeroUsize::new(32).unwrap(),
-    )?;
+    let (engine, worker) = Engine::with_limits(model, EngineLimits::default())?;
     println!("Axon listening on {}", listener.local_addr()?);
     let result = http::serve(listener, 64.try_into()?, move |request| {
         api::route(&engine, request)

@@ -59,3 +59,28 @@ fn read(reader: &mut impl BufRead) -> (String, String) {
     reader.read_exact(&mut body).unwrap();
     (status, String::from_utf8(body).unwrap())
 }
+
+#[test]
+fn drops_a_client_before_a_partial_request_can_hold_the_socket_open() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        axon::http::serve_connection_with_timeout(socket, Duration::from_millis(120), |_| {
+            panic!("an incomplete request must never reach the handler")
+        })
+        .unwrap();
+    });
+    let mut socket = TcpStream::connect(address).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    socket.write_all(b"GET / HTTP/1.1\r\nHost: local").unwrap();
+    let mut response = BufReader::new(socket);
+    let (status, body) = read(&mut response);
+    assert_eq!(status, "HTTP/1.1 408 Request Timeout\r\n");
+    let error: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(error["error"]["message"], "request timed out");
+    assert_eq!(response.read(&mut [0]).unwrap(), 0);
+    worker.join().unwrap();
+}

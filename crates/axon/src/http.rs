@@ -3,7 +3,7 @@
 use std::{
     error::Error,
     fmt,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     num::NonZeroUsize,
     sync::{
@@ -11,7 +11,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// A response status and its standard reason phrase.
@@ -335,12 +335,27 @@ fn parse_header(line: &[u8]) -> Result<(String, String), RequestError> {
     ))
 }
 
-/// A response with a fixed-length body.
-#[derive(Debug)]
+type Chunks = Box<dyn Iterator<Item = io::Result<Vec<u8>>> + Send>;
+
+enum Body {
+    Fixed(Vec<u8>),
+    Chunked(Chunks),
+}
+
+/// A fixed-length or streaming HTTP response.
 pub struct Response {
     status: Status,
     content_type: &'static str,
-    body: Vec<u8>,
+    body: Body,
+}
+
+impl fmt::Debug for Response {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Response")
+            .field("status", &self.status)
+            .field("content_type", &self.content_type)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Response {
@@ -349,7 +364,7 @@ impl Response {
         Self {
             status,
             content_type: "text/plain; charset=utf-8",
-            body: body.into().into_bytes(),
+            body: Body::Fixed(body.into().into_bytes()),
         }
     }
 
@@ -358,7 +373,7 @@ impl Response {
         Ok(Self {
             status,
             content_type: "application/json",
-            body: serde_json::to_vec(value)?,
+            body: Body::Fixed(serde_json::to_vec(value)?),
         })
     }
 
@@ -385,17 +400,48 @@ impl Response {
         .expect("string error messages are JSON serializable")
     }
 
+    /// Constructs a response whose items are flushed as separate HTTP chunks.
+    pub fn chunked(
+        status: Status,
+        content_type: &'static str,
+        chunks: impl Iterator<Item = io::Result<Vec<u8>>> + Send + 'static,
+    ) -> Self {
+        Self {
+            status,
+            content_type,
+            body: Body::Chunked(Box::new(chunks)),
+        }
+    }
+
     /// Writes the status, headers, and body on the same stream.
-    pub fn write(&self, writer: &mut impl Write, close: bool) -> io::Result<()> {
+    pub fn write(self, writer: &mut impl Write, close: bool) -> io::Result<()> {
         let connection = if close { "close" } else { "keep-alive" };
         write!(
             writer,
-            "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: {connection}\r\n\r\n",
+            "HTTP/1.1 {}\r\nContent-Type: {}\r\nConnection: {connection}\r\n",
             self.status.line(),
             self.content_type,
-            self.body.len()
         )?;
-        writer.write_all(&self.body)?;
+        match self.body {
+            Body::Fixed(bytes) => {
+                write!(writer, "Content-Length: {}\r\n\r\n", bytes.len())?;
+                writer.write_all(&bytes)?;
+            }
+            Body::Chunked(chunks) => {
+                writer.write_all(b"Transfer-Encoding: chunked\r\n\r\n")?;
+                writer.flush()?;
+                for chunk in chunks {
+                    let chunk = chunk?;
+                    if !chunk.is_empty() {
+                        write!(writer, "{:X}\r\n", chunk.len())?;
+                        writer.write_all(&chunk)?;
+                        writer.write_all(b"\r\n")?;
+                        writer.flush()?;
+                    }
+                }
+                writer.write_all(b"0\r\n\r\n")?;
+            }
+        }
         writer.flush()
     }
 }
@@ -410,11 +456,14 @@ pub fn serve(
     let handle = Arc::new(handle);
     for stream in listener.incoming() {
         let mut stream = stream?;
-        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         stream.set_write_timeout(Some(Duration::from_secs(10)))?;
         if active.load(Ordering::Relaxed) >= max_connections.get() {
-            let _ = Response::text(Status::ServiceUnavailable, "too many connections")
-                .write(&mut stream, true);
+            let _ = Response::error(
+                Status::ServiceUnavailable,
+                "connection_limit",
+                "too many connections",
+            )
+            .write(&mut stream, true);
             continue;
         }
         active.fetch_add(1, Ordering::Relaxed);
@@ -437,12 +486,26 @@ impl Drop for ConnectionCount {
 }
 
 /// Serves requests on one socket until EOF, a request error, or a close directive.
-pub fn serve_connection(
+pub fn serve_connection(stream: TcpStream, handle: impl Fn(Request) -> Response) -> io::Result<()> {
+    serve_connection_with_timeout(stream, Duration::from_secs(10), handle)
+}
+
+/// Serves one connection with a wall-clock deadline for each HTTP request.
+pub fn serve_connection_with_timeout(
     mut stream: TcpStream,
+    timeout: Duration,
     handle: impl Fn(Request) -> Response,
 ) -> io::Result<()> {
-    let mut input = BufReader::new(stream.try_clone()?);
+    stream.set_nodelay(true)?;
+    stream.set_write_timeout(Some(timeout))?;
+    let mut input = BufReader::new(DeadlineReader {
+        socket: stream.try_clone()?,
+        deadline: Instant::now(),
+    });
     loop {
+        input.get_mut().deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "HTTP timeout is too large")
+        })?;
         let request = match Request::read(&mut input) {
             Ok(Some(request)) => request,
             Ok(None) => return Ok(()),
@@ -456,6 +519,22 @@ pub fn serve_connection(
         if close {
             return Ok(());
         }
+    }
+}
+
+struct DeadlineReader {
+    socket: TcpStream,
+    deadline: Instant,
+}
+
+impl Read for DeadlineReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.socket.set_read_timeout(Some(remaining))?;
+        self.socket.read(buffer)
     }
 }
 
@@ -584,7 +663,10 @@ mod tests {
         let request = Request::read(&mut wire).unwrap().unwrap();
         let response = request.json::<serde_json::Value>().unwrap_err();
         assert_eq!(response.status, Status::BadRequest);
-        let error: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        let Body::Fixed(body) = response.body else {
+            panic!("expected fixed body")
+        };
+        let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(error["error"]["code"], "invalid_json");
         assert!(
             error["error"]["message"]
@@ -595,6 +677,23 @@ mod tests {
     }
 
     #[test]
+    fn frames_each_nonempty_chunk_and_terminates_the_body() {
+        let mut wire = Vec::new();
+        Response::chunked(
+            Status::Ok,
+            "text/plain",
+            [Ok(b"a".to_vec()), Ok(Vec::new()), Ok(b"bc".to_vec())].into_iter(),
+        )
+        .write(&mut wire, false)
+        .unwrap();
+        let (_, body) = std::str::from_utf8(&wire)
+            .unwrap()
+            .split_once("\r\n\r\n")
+            .unwrap();
+        assert_eq!(body, "1\r\na\r\n2\r\nbc\r\n0\r\n\r\n");
+    }
+
+    #[test]
     fn serializes_status_and_exact_byte_length() {
         let mut wire = Vec::new();
         Response::text(Status::NotFound, "café")
@@ -602,7 +701,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             std::str::from_utf8(&wire).unwrap(),
-            "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 5\r\nConnection: close\r\n\r\ncafé"
+            "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\nContent-Length: 5\r\n\r\ncafé"
         );
     }
 }
