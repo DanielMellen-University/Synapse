@@ -20,7 +20,7 @@ pub use gpt::{Gpt, GptCache, GptConfig};
 pub use layer_norm::LayerNorm;
 pub use linear::Linear;
 pub use parameter::Parameter;
-pub use sampling::Sampling;
+pub use sampling::{Sampling, TokenSampler};
 pub use transformer::TransformerBlock;
 
 pub(crate) const GPT_LAYER_NORM_EPSILON: f32 = 1e-5;

@@ -13,6 +13,42 @@ pub enum Sampling {
     },
 }
 
+/// Stateful token selection for one generation request.
+pub struct TokenSampler {
+    sampling: Sampling,
+    vocab_size: usize,
+    rng: SplitMix64,
+}
+
+impl TokenSampler {
+    /// Validates selection settings and initializes the request's random state.
+    pub fn new(sampling: Sampling, vocab_size: usize, seed: u64) -> Result<Self, TensorError> {
+        sampling.validate(vocab_size)?;
+        if vocab_size == 0 {
+            return Err(TensorError::ClassShape { shape: vec![0] });
+        }
+        Ok(Self {
+            sampling,
+            vocab_size,
+            rng: SplitMix64(seed),
+        })
+    }
+
+    /// Selects the next token from one complete row of vocabulary logits.
+    pub fn next_token(&mut self, logits: &[f32]) -> Result<usize, TensorError> {
+        if logits.len() != self.vocab_size {
+            return Err(TensorError::DataLength {
+                expected: self.vocab_size,
+                actual: logits.len(),
+            });
+        }
+        if let Some(token) = logits.iter().position(|value| !value.is_finite()) {
+            return Err(TensorError::NonFiniteLogit { token });
+        }
+        Ok(self.sampling.select(logits, &mut self.rng))
+    }
+}
+
 impl Sampling {
     pub(super) fn validate(self, vocab_size: usize) -> Result<(), TensorError> {
         if let Self::Temperature { temperature, top_k } = self {
