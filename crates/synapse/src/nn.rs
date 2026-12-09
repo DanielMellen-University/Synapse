@@ -11,6 +11,7 @@ mod init;
 mod layer_norm;
 mod linear;
 mod parameter;
+mod sampling;
 mod transformer;
 
 pub use attention::CausalSelfAttention;
@@ -19,6 +20,7 @@ pub use gpt::{Gpt, GptConfig};
 pub use layer_norm::LayerNorm;
 pub use linear::Linear;
 pub use parameter::Parameter;
+pub use sampling::Sampling;
 pub use transformer::TransformerBlock;
 
 /// A differentiable forward pass with registered trainable parameters.

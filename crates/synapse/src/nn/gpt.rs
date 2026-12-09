@@ -1,5 +1,5 @@
 use super::{
-    Embedding, LayerNorm, Linear, Module, Parameter, TransformerBlock, init::SplitMix64,
+    Embedding, LayerNorm, Linear, Module, Parameter, Sampling, TransformerBlock, init::SplitMix64,
     prefix_parameters,
 };
 use crate::{Tensor, TensorError, no_grad};
@@ -104,15 +104,20 @@ impl Gpt {
         prompt: &[usize],
         new_tokens: usize,
     ) -> Result<Vec<usize>, TensorError> {
-        self.generate_with(prompt, new_tokens, greedy_token)
+        self.generate(prompt, new_tokens, Sampling::Greedy, 0)
     }
 
-    fn generate_with(
+    /// Returns `new_tokens` continuation IDs using the given sampler and seed.
+    /// Each step recomputes the prefix, up to the configured context length.
+    pub fn generate(
         &self,
         prompt: &[usize],
         new_tokens: usize,
-        mut select: impl FnMut(&[f32]) -> usize,
+        sampling: Sampling,
+        seed: u64,
     ) -> Result<Vec<usize>, TensorError> {
+        sampling.validate(self.config.vocab_size)?;
+        let mut rng = SplitMix64(seed);
         if prompt.is_empty() {
             return Err(TensorError::EmptyPrompt);
         }
@@ -139,7 +144,7 @@ impl Gpt {
                 if let Some(token) = row.iter().position(|value| !value.is_finite()) {
                     return Err(TensorError::NonFiniteLogit { token });
                 }
-                tokens.push(select(row));
+                tokens.push(sampling.select(row, &mut rng));
             }
             Ok(tokens.split_off(prompt.len()))
         })
@@ -236,16 +241,6 @@ impl Module<[usize]> for Gpt {
     }
 }
 
-fn greedy_token(logits: &[f32]) -> usize {
-    let mut best = 0;
-    for (token, &value) in logits.iter().enumerate().skip(1) {
-        if value > logits[best] {
-            best = token;
-        }
-    }
-    best
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,6 +254,50 @@ mod tests {
             layers: 2,
             mlp_ratio: 2,
             tie_embeddings: false,
+        }
+    }
+
+    #[test]
+    fn sampled_generation_is_seeded_and_checks_sampling_options() {
+        let model = Gpt::new(config(), 9).unwrap();
+        let prompt = [3];
+        let sampling = Sampling::Temperature {
+            temperature: 0.8,
+            top_k: Some(3),
+        };
+        let first = model.generate(&prompt, 3, sampling, 7).unwrap();
+        assert_eq!(first, model.generate(&prompt, 3, sampling, 7).unwrap());
+        assert_eq!(first.len(), 3);
+        let top_one = Sampling::Temperature {
+            temperature: 1.0,
+            top_k: Some(1),
+        };
+        assert_eq!(
+            model.generate(&prompt, 3, top_one, 7),
+            model.generate_greedy(&prompt, 3)
+        );
+        for temperature in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let invalid = Sampling::Temperature {
+                temperature,
+                top_k: None,
+            };
+            assert_eq!(
+                model.generate(&prompt, 1, invalid, 0),
+                Err(TensorError::InvalidTemperature)
+            );
+        }
+        for top_k in [0, 6] {
+            let invalid = Sampling::Temperature {
+                temperature: 1.0,
+                top_k: Some(top_k),
+            };
+            assert_eq!(
+                model.generate(&prompt, 1, invalid, 0),
+                Err(TensorError::InvalidTopK {
+                    top_k,
+                    vocab_size: 5
+                })
+            );
         }
     }
 

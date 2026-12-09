@@ -61,6 +61,10 @@ pub enum TensorError {
     EmptyPrompt,
     /// A sampling logit must be finite.
     NonFiniteLogit { token: usize },
+    /// Sampling temperature must be finite and positive.
+    InvalidTemperature,
+    /// Top-k must select at least one token and fit in the vocabulary.
+    InvalidTopK { top_k: usize, vocab_size: usize },
     /// An index has the wrong rank or a component is out of bounds.
     InvalidIndex {
         index: Vec<usize>,
@@ -141,6 +145,12 @@ impl fmt::Display for TensorError {
             }
             Self::EmptyPrompt => f.write_str("generation requires at least one prompt token"),
             Self::NonFiniteLogit { token } => write!(f, "logit for token {token} is not finite"),
+            Self::InvalidTemperature => {
+                f.write_str("sampling temperature must be finite and positive")
+            }
+            Self::InvalidTopK { top_k, vocab_size } => {
+                write!(f, "top-k {top_k} is outside 1..={vocab_size}")
+            }
             Self::InvalidIndex { index, shape } => {
                 write!(f, "index {index:?} is invalid for shape {shape:?}")
             }
