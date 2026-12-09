@@ -10,6 +10,10 @@ use crate::{
     optim::{AdamW, AdamWConfig, Optimizer, OptimizerError, WarmupCosine, clip_grad_norm},
 };
 
+mod checkpoint;
+
+pub use checkpoint::Checkpoint;
+
 /// Settings that govern each GPT optimizer update.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrainConfig {

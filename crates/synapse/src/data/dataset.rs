@@ -36,6 +36,15 @@ impl TextDataset {
         })
     }
 
+    pub(crate) fn fingerprint(&self) -> u64 {
+        // FNV-1a over the original bytes, including the validation suffix.
+        self.bytes
+            .iter()
+            .fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            })
+    }
+
     /// Returns the bytes belonging to a single split.
     pub fn bytes(&self, split: Split) -> &[u8] {
         match split {

@@ -39,6 +39,10 @@ impl WarmupCosine {
         })
     }
 
+    pub(crate) fn parts(self) -> (f32, f32, u64, u64) {
+        (self.peak, self.minimum, self.warmup_steps, self.decay_steps)
+    }
+
     /// Returns the rate for a zero-based step. The rate reaches the peak at
     /// `warmup_steps`, then reaches the minimum after `decay_steps` more steps
     /// and stays there.
