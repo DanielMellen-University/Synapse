@@ -9,6 +9,7 @@ use std::io::Write;
 
 pub(crate) fn write_atomic(
     path: &Path,
+    replace: bool,
     write_contents: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
 ) -> io::Result<()> {
     static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
@@ -37,9 +38,14 @@ pub(crate) fn write_atomic(
         writer.flush()?;
         writer.get_ref().sync_all()?;
         drop(writer);
-        fs::rename(&temporary, path)
+        if replace {
+            fs::rename(&temporary, path)
+        } else {
+            // Install without replacing a destination created by another process.
+            fs::hard_link(&temporary, path)
+        }
     })();
-    if result.is_err() {
+    if !replace || result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     result

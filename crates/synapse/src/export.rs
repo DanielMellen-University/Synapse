@@ -1,10 +1,14 @@
 //! Inference-only weights for the Neuron CPU engine.
 
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    path::Path,
+};
 
 use crate::{
     Tensor,
     data::ByteTokenizer,
+    file::write_atomic,
     nn::{GPT_LAYER_NORM_EPSILON, Gpt, Module},
 };
 
@@ -16,6 +20,12 @@ const GGUF_ARRAY: u32 = 9;
 const GGML_F32: u32 = 0;
 const MAX_DIMENSION: usize = 1_048_576;
 const MAX_TENSORS: usize = 100_000;
+
+/// Saves an inference model atomically to a new path.
+/// Returns an error if the destination already exists.
+pub fn save_neuron(model: &Gpt, path: impl AsRef<Path>) -> io::Result<()> {
+    write_atomic(path.as_ref(), false, |writer| write_neuron(model, writer))
+}
 
 /// Writes a byte-vocabulary GPT as a little-endian F32 GGUF v3 model.
 /// The caller supplies a writer positioned at the start of an empty stream.

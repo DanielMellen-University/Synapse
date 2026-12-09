@@ -153,7 +153,7 @@ impl Trainer<'_> {
     /// Saves a checkpoint at an optimizer step boundary using a temporary sibling file.
     /// The destination is replaced only after the new checkpoint is flushed and synced.
     pub fn save_checkpoint(&self, path: impl AsRef<Path>) -> Result<(), TrainError> {
-        write_atomic(path.as_ref(), |writer| self.write_checkpoint(writer))?;
+        write_atomic(path.as_ref(), true, |writer| self.write_checkpoint(writer))?;
         Ok(())
     }
 
