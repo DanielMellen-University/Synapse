@@ -161,6 +161,30 @@ fn cached_greedy_and_seeded_continuations_match_the_full_prefix() {
 }
 
 #[test]
+fn packed_batch_keeps_variable_length_histories_independent() {
+    let model = fixture_model();
+    let mut first = model.new_cache();
+    let mut second = model.new_cache();
+    model.forward_cached(&[2], &mut first).unwrap();
+    let output = model
+        .forward_cached_batch(&mut [(&[1, 0], &mut first), (&[0], &mut second)])
+        .unwrap();
+    let expected = [
+        model.forward(&[2, 1, 0]).unwrap().to_vec()[3..].to_vec(),
+        model.forward(&[0]).unwrap().to_vec(),
+    ]
+    .concat();
+    assert_close(&output.to_vec(), &expected);
+    assert_eq!((first.len(), second.len()), (3, 1));
+    assert!(
+        model
+            .forward_cached_batch(&mut [(&[], &mut first), (&[3], &mut second)])
+            .is_err()
+    );
+    assert_eq!((first.len(), second.len()), (3, 1));
+}
+
+#[test]
 fn cache_preserves_history_after_rejected_tokens() {
     let model = fixture_model();
     let mut cache = model.new_cache();

@@ -173,27 +173,50 @@ impl Gpt {
         tokens: &[usize],
         cache: &mut GptCache,
     ) -> Result<Tensor, TensorError> {
-        if cache.config != self.config {
-            return Err(TensorError::IncompatibleGptCache);
+        self.forward_cached_batch(&mut [(tokens, cache)])
+    }
+
+    /// Appends one segment per request, sharing projections across all new tokens.
+    /// Logit rows are concatenated in request order. Each segment can have a
+    /// different length and attends only to its own sequence.
+    pub fn forward_cached_batch(
+        &self,
+        segments: &mut [(&[usize], &mut GptCache)],
+    ) -> Result<Tensor, TensorError> {
+        let mut ids = Vec::new();
+        let mut positions = Vec::new();
+        for (tokens, cache) in segments.iter() {
+            if cache.config != self.config {
+                return Err(TensorError::IncompatibleGptCache);
+            }
+            let end = cache.len().saturating_add(tokens.len());
+            self.check_context(end)?;
+            ids.extend_from_slice(tokens);
+            positions.extend(cache.len()..end);
         }
-        let start = cache.len();
-        let end = start.saturating_add(tokens.len());
-        self.check_context(end)?;
-        if tokens.is_empty() {
+        if ids.is_empty() {
             return Tensor::zeros(&[0, self.config.vocab_size]);
         }
         let output = no_grad(|| {
-            let mut hidden = self.embed(tokens, 1, tokens.len(), start)?;
-            for (block, layer_cache) in self.blocks.iter().zip(&mut cache.layers) {
-                hidden = block.forward_cached(&hidden, layer_cache)?;
+            let mut hidden = self
+                .token_embedding
+                .forward(&ids)?
+                .add(&self.position_embedding.forward(&positions)?)?;
+            for (index, block) in self.blocks.iter().enumerate() {
+                let mut layers: Vec<_> = segments
+                    .iter_mut()
+                    .map(|(tokens, cache)| (&mut cache.layers[index], tokens.len()))
+                    .collect();
+                hidden = block.forward_cached_batch(&hidden, &mut layers)?;
             }
-            self.project_logits(&hidden)?
-                .reshape(&[tokens.len(), self.config.vocab_size])
+            self.project_logits(&hidden)
         });
-        if output.is_ok() {
-            cache.position = end;
-        } else {
-            cache.truncate(start);
+        for (tokens, cache) in segments {
+            if output.is_ok() {
+                cache.position += tokens.len();
+            } else {
+                cache.truncate(cache.position);
+            }
         }
         output
     }
