@@ -1,7 +1,7 @@
 use super::attention::LayerCache;
 use super::{
     Embedding, GPT_LAYER_NORM_EPSILON, LayerNorm, Linear, Module, Parameter, Sampling,
-    TransformerBlock, prefix_parameters,
+    TokenSampler, TransformerBlock, prefix_parameters,
 };
 use crate::{Tensor, TensorError, no_grad, rng::SplitMix64};
 
@@ -173,27 +173,50 @@ impl Gpt {
         tokens: &[usize],
         cache: &mut GptCache,
     ) -> Result<Tensor, TensorError> {
-        if cache.config != self.config {
-            return Err(TensorError::IncompatibleGptCache);
+        self.forward_cached_batch(&mut [(tokens, cache)])
+    }
+
+    /// Appends one segment per request, sharing projections across all new tokens.
+    /// Logit rows are concatenated in request order. Each segment can have a
+    /// different length and attends only to its own sequence.
+    pub fn forward_cached_batch(
+        &self,
+        segments: &mut [(&[usize], &mut GptCache)],
+    ) -> Result<Tensor, TensorError> {
+        let mut ids = Vec::new();
+        let mut positions = Vec::new();
+        for (tokens, cache) in segments.iter() {
+            if cache.config != self.config {
+                return Err(TensorError::IncompatibleGptCache);
+            }
+            let end = cache.len().saturating_add(tokens.len());
+            self.check_context(end)?;
+            ids.extend_from_slice(tokens);
+            positions.extend(cache.len()..end);
         }
-        let start = cache.len();
-        let end = start.saturating_add(tokens.len());
-        self.check_context(end)?;
-        if tokens.is_empty() {
+        if ids.is_empty() {
             return Tensor::zeros(&[0, self.config.vocab_size]);
         }
         let output = no_grad(|| {
-            let mut hidden = self.embed(tokens, 1, tokens.len(), start)?;
-            for (block, layer_cache) in self.blocks.iter().zip(&mut cache.layers) {
-                hidden = block.forward_cached(&hidden, layer_cache)?;
+            let mut hidden = self
+                .token_embedding
+                .forward(&ids)?
+                .add(&self.position_embedding.forward(&positions)?)?;
+            for (index, block) in self.blocks.iter().enumerate() {
+                let mut layers: Vec<_> = segments
+                    .iter_mut()
+                    .map(|(tokens, cache)| (&mut cache.layers[index], tokens.len()))
+                    .collect();
+                hidden = block.forward_cached_batch(&hidden, &mut layers)?;
             }
-            self.project_logits(&hidden)?
-                .reshape(&[tokens.len(), self.config.vocab_size])
+            self.project_logits(&hidden)
         });
-        if output.is_ok() {
-            cache.position = end;
-        } else {
-            cache.truncate(start);
+        for (tokens, cache) in segments {
+            if output.is_ok() {
+                cache.position += tokens.len();
+            } else {
+                cache.truncate(cache.position);
+            }
         }
         output
     }
@@ -218,8 +241,7 @@ impl Gpt {
         sampling: Sampling,
         seed: u64,
     ) -> Result<Vec<usize>, TensorError> {
-        sampling.validate(self.config.vocab_size)?;
-        let mut rng = SplitMix64(seed);
+        let mut sampler = TokenSampler::new(sampling, self.config.vocab_size, seed)?;
         let total = self.check_generation(prompt, new_tokens)?;
         let vocab_size = self.config.vocab_size;
 
@@ -230,7 +252,7 @@ impl Gpt {
                 let logits = self.forward(&tokens)?;
                 let values = logits.as_slice().expect("GPT returns contiguous logits");
                 let row = &values[values.len() - vocab_size..];
-                tokens.push(sample_row(sampling, row, &mut rng)?);
+                tokens.push(sampler.next_token(row)?);
             }
             Ok(tokens.split_off(prompt.len()))
         })
@@ -245,19 +267,18 @@ impl Gpt {
         sampling: Sampling,
         seed: u64,
     ) -> Result<Vec<usize>, TensorError> {
-        sampling.validate(self.config.vocab_size)?;
+        let mut sampler = TokenSampler::new(sampling, self.config.vocab_size, seed)?;
         self.check_generation(prompt, new_tokens)?;
         let mut generated = Vec::with_capacity(new_tokens);
         if new_tokens == 0 {
             return Ok(generated);
         }
-        let mut rng = SplitMix64(seed);
         let mut cache = self.new_cache();
         let mut logits = self.forward_cached(prompt, &mut cache)?;
         let vocab_size = self.config.vocab_size;
         for step in 0..new_tokens {
             let values = logits.as_slice().expect("GPT returns contiguous logits");
-            let token = sample_row(sampling, &values[values.len() - vocab_size..], &mut rng)?;
+            let token = sampler.next_token(&values[values.len() - vocab_size..])?;
             generated.push(token);
             if step + 1 < new_tokens {
                 logits = self.forward_cached(&[token], &mut cache)?;
@@ -327,17 +348,6 @@ impl Gpt {
         }
         Ok(())
     }
-}
-
-fn sample_row(
-    sampling: Sampling,
-    logits: &[f32],
-    rng: &mut SplitMix64,
-) -> Result<usize, TensorError> {
-    if let Some(token) = logits.iter().position(|value| !value.is_finite()) {
-        return Err(TensorError::NonFiniteLogit { token });
-    }
-    Ok(sampling.select(logits, rng))
 }
 
 impl Module<[usize]> for Gpt {

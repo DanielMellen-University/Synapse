@@ -21,6 +21,15 @@ impl Model {
         })
     }
 
+    /// Wraps an in-memory Synapse model for inference.
+    pub fn from_gpt(gpt: Gpt) -> Self {
+        Self { gpt }
+    }
+
+    pub(crate) fn gpt(&self) -> &Gpt {
+        &self.gpt
+    }
+
     /// Returns the GPT dimensions saved with the weights.
     pub fn config(&self) -> GptConfig {
         self.gpt.config()

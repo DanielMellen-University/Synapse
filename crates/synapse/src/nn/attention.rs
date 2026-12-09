@@ -46,19 +46,38 @@ impl CausalSelfAttention {
         })
     }
 
-    pub(super) fn forward_cached(
+    pub(super) fn forward_cached_batch(
         &self,
         input: &Tensor,
-        cache: &mut LayerCache,
+        segments: &mut [(&mut LayerCache, usize)],
     ) -> Result<Tensor, TensorError> {
-        let first_query = cache.keys.len() / self.d_model;
-        let query = self.query.forward(input)?.split_heads(self.heads)?;
-        cache.keys.extend(self.key.forward(input)?.values());
-        cache.values.extend(self.value.forward(input)?.values());
-        let shape = [1, cache.keys.len() / self.d_model, self.d_model];
-        let key = Tensor::from_vec(&shape, cache.keys.clone())?.split_heads(self.heads)?;
-        let value = Tensor::from_vec(&shape, cache.values.clone())?.split_heads(self.heads)?;
-        self.attend(&query, &key, &value, first_query)
+        let queries = self.query.forward(input)?;
+        let keys = self.key.forward(input)?;
+        let values = self.value.forward(input)?;
+        let queries = queries.as_slice().expect("dense query projection");
+        let keys = keys.as_slice().expect("dense key projection");
+        let values = values.as_slice().expect("dense value projection");
+        let mut merged = Vec::with_capacity(queries.len());
+        let mut offset = 0;
+        for (cache, length) in segments {
+            if *length == 0 {
+                continue;
+            }
+            let end = offset + *length * self.d_model;
+            let first_query = cache.keys.len() / self.d_model;
+            let query =
+                Tensor::from_vec(&[1, *length, self.d_model], queries[offset..end].to_vec())?
+                    .split_heads(self.heads)?;
+            cache.keys.extend_from_slice(&keys[offset..end]);
+            cache.values.extend_from_slice(&values[offset..end]);
+            let shape = [1, cache.keys.len() / self.d_model, self.d_model];
+            let key = Tensor::from_vec(&shape, cache.keys.clone())?.split_heads(self.heads)?;
+            let value = Tensor::from_vec(&shape, cache.values.clone())?.split_heads(self.heads)?;
+            merged.extend(self.attend(&query, &key, &value, first_query)?.values());
+            offset = end;
+        }
+        self.output
+            .forward(&Tensor::from_vec(input.shape(), merged)?)
     }
 
     fn attend(
@@ -77,8 +96,7 @@ impl CausalSelfAttention {
         } else {
             scores.causal_mask_from(first_query)?.softmax(3)?
         };
-        self.output
-            .forward(&weights.batched_matmul(value)?.merge_heads()?)
+        weights.batched_matmul(value)?.merge_heads()
     }
 }
 
@@ -94,7 +112,7 @@ impl Module for CausalSelfAttention {
         let query = self.query.forward(input)?.split_heads(self.heads)?;
         let key = self.key.forward(input)?.split_heads(self.heads)?;
         let value = self.value.forward(input)?.split_heads(self.heads)?;
-        self.attend(&query, &key, &value, 0)
+        self.output.forward(&self.attend(&query, &key, &value, 0)?)
     }
 
     fn named_parameters(&self) -> Vec<(String, &Parameter)> {

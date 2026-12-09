@@ -33,13 +33,13 @@ impl TransformerBlock {
         })
     }
 
-    pub(super) fn forward_cached(
+    pub(super) fn forward_cached_batch(
         &self,
         input: &Tensor,
-        cache: &mut LayerCache,
+        segments: &mut [(&mut LayerCache, usize)],
     ) -> Result<Tensor, TensorError> {
         let normalized = self.attention_norm.forward(input)?;
-        let attended = input.add(&self.attention.forward_cached(&normalized, cache)?)?;
+        let attended = input.add(&self.attention.forward_cached_batch(&normalized, segments)?)?;
         self.feed_forward(&attended)
     }
 
