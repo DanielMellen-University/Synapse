@@ -424,6 +424,65 @@ mod tests {
     }
 
     #[test]
+    fn supported_kernels_match_batched_reference_for_packed_and_strided_inputs() {
+        let kernels = [Some(Kernel::scalar())];
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        let kernels = [kernels[0], Kernel::avx2(), Kernel::avx512()];
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+
+        // The width and depth cover a full tile and a vector remainder.
+        let (batches, rows, depth, columns) = (4, 19, 69, 83);
+        let left = patterned_matrix(batches * depth, rows, 19)
+            .reshape(&[2, 2, depth, rows])
+            .unwrap()
+            .transpose(2, 3)
+            .unwrap();
+        let right = patterned_matrix(batches * columns, depth, 20)
+            .reshape(&[2, 2, columns, depth])
+            .unwrap()
+            .transpose(2, 3)
+            .unwrap();
+        let shape = [2, 2, rows, columns];
+
+        for (left, right) in [
+            (left.clone(), right.clone()),
+            (
+                left.transpose(0, 1).unwrap(),
+                right.transpose(0, 1).unwrap(),
+            ),
+        ] {
+            let mut reference = Vec::new();
+            let expected_left = left.contiguous();
+            let expected_right = right.contiguous();
+            for (left, right) in expected_left
+                .as_slice()
+                .unwrap()
+                .chunks_exact(rows * depth)
+                .zip(
+                    expected_right
+                        .as_slice()
+                        .unwrap()
+                        .chunks_exact(depth * columns),
+                )
+            {
+                let left = Tensor::from_vec(&[rows, depth], left.to_vec()).unwrap();
+                let right = Tensor::from_vec(&[depth, columns], right.to_vec()).unwrap();
+                reference.extend(left.matmul_reference(&right).unwrap().to_vec());
+            }
+            for kernel in kernels.into_iter().flatten() {
+                let output = pool
+                    .install(|| left.multiply_batches(&right, &shape, depth, kernel))
+                    .unwrap();
+                assert_eq!(output.shape(), &shape);
+                assert_close(output.as_slice().unwrap(), &reference);
+            }
+        }
+    }
+
+    #[test]
     fn parallel_matmul_matches_with_one_or_four_workers() {
         let left = patterned_matrix(4 * ROW_BLOCK + 3, DEPTH_BLOCK + 9, 6);
         let right = patterned_matrix(DEPTH_BLOCK + 9, 2 * COLUMN_BLOCK + 3, 7);
