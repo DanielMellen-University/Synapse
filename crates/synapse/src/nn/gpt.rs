@@ -95,32 +95,43 @@ impl Gpt {
     pub fn config(&self) -> GptConfig {
         self.config
     }
-}
 
-impl Module<[usize]> for Gpt {
-    /// Returns raw logits with shape `[sequence, vocab_size]`.
-    fn forward(&self, tokens: &[usize]) -> Result<Tensor, TensorError> {
-        if tokens.len() > self.config.context_length {
+    /// Returns `[batch, sequence, vocab_size]` logits for row-major token IDs.
+    /// Each sequence starts at position zero and attends only within its own row.
+    pub fn forward_batch(
+        &self,
+        tokens: &[usize],
+        batch: usize,
+        sequence: usize,
+    ) -> Result<Tensor, TensorError> {
+        if sequence > self.config.context_length {
             return Err(TensorError::ContextLength {
-                length: tokens.len(),
+                length: sequence,
                 max: self.config.context_length,
             });
         }
-        let positions: Vec<_> = (0..tokens.len()).collect();
         let tokens = self
             .token_embedding
-            .forward_shaped(tokens, &[1, tokens.len()])?;
+            .forward_shaped(tokens, &[batch, sequence])?;
+        let positions: Vec<_> = (0..sequence).collect();
         let positions = self.position_embedding.forward(&positions)?;
         let mut hidden = tokens.add(&positions)?;
         for block in &self.blocks {
             hidden = block.forward(&hidden)?;
         }
         let normalized = self.final_norm.forward(&hidden)?;
-        let logits = match &self.lm_head {
-            Some(head) => head.forward(&normalized)?,
-            None => Linear::project(&normalized, self.token_embedding.weight(), None)?,
-        };
-        logits.reshape(&[positions.shape()[0], self.config.vocab_size])
+        match &self.lm_head {
+            Some(head) => head.forward(&normalized),
+            None => Linear::project(&normalized, self.token_embedding.weight(), None),
+        }
+    }
+}
+
+impl Module<[usize]> for Gpt {
+    /// Returns raw logits with shape `[sequence, vocab_size]`.
+    fn forward(&self, tokens: &[usize]) -> Result<Tensor, TensorError> {
+        self.forward_batch(tokens, 1, tokens.len())?
+            .reshape(&[tokens.len(), self.config.vocab_size])
     }
 
     fn named_parameters(&self) -> Vec<(String, &Parameter)> {
@@ -190,6 +201,27 @@ mod tests {
             mlp_ratio: 2,
             tie_embeddings: false,
         }
+    }
+
+    #[test]
+    fn batches_independent_sequences_and_validates_token_count() {
+        let model = Gpt::new(config(), 29).unwrap();
+        let tokens = [0, 1, 2, 3, 0, 4];
+        let batched = model.forward_batch(&tokens, 2, 3).unwrap();
+        assert_eq!(batched.shape(), &[2, 3, 5]);
+        let first = model.forward(&tokens[..3]).unwrap();
+        let second = model.forward(&tokens[3..]).unwrap();
+        for (actual, separate) in batched.values().zip(first.values().chain(second.values())) {
+            assert!((actual - separate).abs() < 1e-6);
+        }
+        assert_eq!(model.forward_batch(&[], 0, 3).unwrap().shape(), &[0, 3, 5]);
+        assert!(matches!(
+            model.forward_batch(&tokens, 2, 2),
+            Err(TensorError::DataLength {
+                expected: 4,
+                actual: 6
+            })
+        ));
     }
 
     #[test]
