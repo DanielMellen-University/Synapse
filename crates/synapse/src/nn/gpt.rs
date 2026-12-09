@@ -1,5 +1,6 @@
 use super::{
-    Embedding, LayerNorm, Linear, Module, Parameter, Sampling, TransformerBlock, prefix_parameters,
+    Embedding, GPT_LAYER_NORM_EPSILON, LayerNorm, Linear, Module, Parameter, Sampling,
+    TransformerBlock, prefix_parameters,
 };
 use crate::{Tensor, TensorError, no_grad, rng::SplitMix64};
 
@@ -107,7 +108,7 @@ impl Gpt {
             token_embedding,
             position_embedding,
             blocks,
-            final_norm: LayerNorm::new(config.d_model, 1e-5)?,
+            final_norm: LayerNorm::new(config.d_model, GPT_LAYER_NORM_EPSILON)?,
             lm_head: (!config.tie_embeddings)
                 .then(|| Linear::new(config.d_model, config.vocab_size, false, rng.next_u64()))
                 .transpose()?,
