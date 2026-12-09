@@ -85,10 +85,11 @@ pub struct Request {
     pub method: String,
     pub target: String,
     headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
 }
 
 impl Request {
-    /// Parses one request head. A clean EOF before a new request returns `None`.
+    /// Parses one request including its body. A clean EOF before a new request returns `None`.
     pub fn read(reader: &mut impl BufRead) -> Result<Option<Self>, RequestError> {
         let mut remaining = 16 * 1024;
         let Some(line) = read_line(reader, &mut remaining)? else {
@@ -126,11 +127,55 @@ impl Request {
             }
             headers.push(parse_header(&line)?);
         }
-        Ok(Some(Self {
+        let mut request = Self {
             method: method.into(),
             target: target.into(),
             headers,
-        }))
+            body: Vec::new(),
+        };
+        request.read_body(reader, 1024 * 1024)?;
+        Ok(Some(request))
+    }
+
+    fn read_body(&mut self, reader: &mut impl BufRead, limit: usize) -> Result<(), RequestError> {
+        if self.header("expect").is_some() {
+            return Err(RequestError::new(
+                Status::ExpectationFailed,
+                "request expectations are unsupported",
+            ));
+        }
+        let mut lengths = self
+            .headers
+            .iter()
+            .filter(|(key, _)| key == "content-length");
+        let length = lengths.next().map(|(_, value)| value.as_str());
+        if lengths.next().is_some()
+            || (length.is_some() && self.header("transfer-encoding").is_some())
+        {
+            return Err(RequestError::bad("ambiguous HTTP body length"));
+        }
+        if self.header("transfer-encoding").is_some() {
+            return Err(RequestError::new(
+                Status::NotImplemented,
+                "request transfer encoding is unsupported",
+            ));
+        }
+        let length = match length {
+            None => 0,
+            Some(value) if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+                value.parse::<usize>().unwrap_or(usize::MAX)
+            }
+            Some(_) => return Err(RequestError::bad("invalid Content-Length")),
+        };
+        if length > limit {
+            return Err(RequestError::new(
+                Status::PayloadTooLarge,
+                "request body exceeds byte limit",
+            ));
+        }
+        self.body.resize(length, 0);
+        reader.read_exact(&mut self.body)?;
+        Ok(())
     }
 
     /// Returns the first value for a case-insensitive header name.
@@ -249,6 +294,38 @@ mod tests {
             assert_eq!(
                 Request::read(&mut &malformed[..]).unwrap_err().status,
                 Status::BadRequest
+            );
+        }
+    }
+
+    #[test]
+    fn consumes_exactly_the_declared_body() {
+        let mut wire = &b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\n\r\nhello!GET /next HTTP/1.1\r\nHost: localhost\r\n\r\n"[..];
+        assert_eq!(Request::read(&mut wire).unwrap().unwrap().body, b"hello!");
+        assert_eq!(Request::read(&mut wire).unwrap().unwrap().target, "/next");
+        assert!(Request::read(&mut wire).unwrap().is_none());
+    }
+
+    #[test]
+    fn rejects_ambiguous_or_excessive_lengths() {
+        for (headers, status) in [
+            ("Content-Length: +3", Status::BadRequest),
+            ("Content-Length: 0\r\nContent-Length: 0", Status::BadRequest),
+            (
+                "Content-Length: 0\r\nTransfer-Encoding: chunked",
+                Status::BadRequest,
+            ),
+            (
+                "Content-Length: 99999999999999999999999999",
+                Status::PayloadTooLarge,
+            ),
+            ("Content-Length: 1", Status::BadRequest),
+            ("Expect: 100-continue", Status::ExpectationFailed),
+        ] {
+            let wire = format!("POST / HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n\r\n");
+            assert_eq!(
+                Request::read(&mut wire.as_bytes()).unwrap_err().status,
+                status
             );
         }
     }
