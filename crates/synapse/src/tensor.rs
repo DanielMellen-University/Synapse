@@ -53,6 +53,10 @@ pub enum TensorError {
     Rank { expected: usize, actual: usize },
     /// The model width must be a nonzero multiple of the nonzero head count.
     HeadCount { features: usize, heads: usize },
+    /// The model configuration has an invalid dimension.
+    InvalidGptConfig { message: &'static str },
+    /// A sequence exceeds the configured context length.
+    ContextLength { length: usize, max: usize },
     /// An index has the wrong rank or a component is out of bounds.
     InvalidIndex {
         index: Vec<usize>,
@@ -127,6 +131,10 @@ impl fmt::Display for TensorError {
                 f,
                 "feature width {features} must be a nonzero multiple of head count {heads}"
             ),
+            Self::InvalidGptConfig { message } => write!(f, "invalid GPT configuration: {message}"),
+            Self::ContextLength { length, max } => {
+                write!(f, "sequence length {length} exceeds context length {max}")
+            }
             Self::InvalidIndex { index, shape } => {
                 write!(f, "index {index:?} is invalid for shape {shape:?}")
             }

@@ -6,6 +6,7 @@ pub use crate::tensor::cross_entropy;
 
 mod attention;
 mod embedding;
+mod gpt;
 mod init;
 mod layer_norm;
 mod linear;
@@ -14,6 +15,7 @@ mod transformer;
 
 pub use attention::CausalSelfAttention;
 pub use embedding::Embedding;
+pub use gpt::{Gpt, GptConfig};
 pub use layer_norm::LayerNorm;
 pub use linear::Linear;
 pub use parameter::Parameter;

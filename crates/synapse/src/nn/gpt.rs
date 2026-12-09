@@ -1,0 +1,284 @@
+use super::{
+    Embedding, LayerNorm, Linear, Module, Parameter, TransformerBlock, init::SplitMix64,
+    prefix_parameters,
+};
+use crate::{Tensor, TensorError};
+
+/// Dimensions of a GPT with learned absolute positions and full multi-head attention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GptConfig {
+    pub vocab_size: usize,
+    pub context_length: usize,
+    pub d_model: usize,
+    pub heads: usize,
+    pub layers: usize,
+    /// The MLP hidden width as a multiple of `d_model`.
+    pub mlp_ratio: usize,
+}
+
+impl GptConfig {
+    fn mlp_width(self) -> Result<usize, TensorError> {
+        if self.d_model == 0 || self.heads == 0 || !self.d_model.is_multiple_of(self.heads) {
+            return Err(TensorError::HeadCount {
+                features: self.d_model,
+                heads: self.heads,
+            });
+        }
+        if [
+            self.vocab_size,
+            self.context_length,
+            self.layers,
+            self.mlp_ratio,
+        ]
+        .contains(&0)
+        {
+            return Err(TensorError::InvalidGptConfig {
+                message: "vocabulary, context length, layers and MLP ratio must be nonzero",
+            });
+        }
+        self.d_model
+            .checked_mul(self.mlp_ratio)
+            .ok_or(TensorError::InvalidGptConfig {
+                message: "MLP width exceeds usize",
+            })
+    }
+}
+
+/// A decoder-only GPT with token and position embeddings and a vocabulary projection.
+#[derive(Debug)]
+pub struct Gpt {
+    config: GptConfig,
+    token_embedding: Embedding,
+    position_embedding: Embedding,
+    blocks: Vec<TransformerBlock>,
+    final_norm: LayerNorm,
+    lm_head: Linear,
+}
+
+impl Gpt {
+    /// Initializes a GPT deterministically from the given seed.
+    pub fn new(config: GptConfig, seed: u64) -> Result<Self, TensorError> {
+        let mlp_width = config.mlp_width()?;
+        let mut rng = SplitMix64(seed);
+        let token_embedding = Embedding::new(config.vocab_size, config.d_model, rng.next_u64())?;
+        let position_embedding =
+            Embedding::new(config.context_length, config.d_model, rng.next_u64())?;
+        let mut blocks = Vec::new();
+        blocks
+            .try_reserve_exact(config.layers)
+            .map_err(|_| TensorError::InvalidGptConfig {
+                message: "layer count exceeds allocation capacity",
+            })?;
+        for _ in 0..config.layers {
+            blocks.push(TransformerBlock::new(
+                config.d_model,
+                config.heads,
+                mlp_width,
+                rng.next_u64(),
+            )?);
+        }
+        Ok(Self {
+            config,
+            token_embedding,
+            position_embedding,
+            blocks,
+            final_norm: LayerNorm::new(config.d_model, 1e-5)?,
+            lm_head: Linear::new(config.d_model, config.vocab_size, false, rng.next_u64())?,
+        })
+    }
+
+    /// Returns the model dimensions.
+    pub fn config(&self) -> GptConfig {
+        self.config
+    }
+}
+
+impl Module<[usize]> for Gpt {
+    /// Returns raw logits with shape `[sequence, vocab_size]`.
+    fn forward(&self, tokens: &[usize]) -> Result<Tensor, TensorError> {
+        if tokens.len() > self.config.context_length {
+            return Err(TensorError::ContextLength {
+                length: tokens.len(),
+                max: self.config.context_length,
+            });
+        }
+        let positions: Vec<_> = (0..tokens.len()).collect();
+        let tokens = self
+            .token_embedding
+            .forward_shaped(tokens, &[1, tokens.len()])?;
+        let positions = self.position_embedding.forward(&positions)?;
+        let mut hidden = tokens.add(&positions)?;
+        for block in &self.blocks {
+            hidden = block.forward(&hidden)?;
+        }
+        let logits = self.lm_head.forward(&self.final_norm.forward(&hidden)?)?;
+        logits.reshape(&[positions.shape()[0], self.config.vocab_size])
+    }
+
+    fn named_parameters(&self) -> Vec<(String, &Parameter)> {
+        let mut parameters = Vec::new();
+        parameters.extend(prefix_parameters(
+            "token_embedding",
+            self.token_embedding.named_parameters(),
+        ));
+        parameters.extend(prefix_parameters(
+            "position_embedding",
+            self.position_embedding.named_parameters(),
+        ));
+        for (index, block) in self.blocks.iter().enumerate() {
+            parameters.extend(prefix_parameters(
+                &format!("blocks.{index}"),
+                block.named_parameters(),
+            ));
+        }
+        parameters.extend(prefix_parameters(
+            "final_norm",
+            self.final_norm.named_parameters(),
+        ));
+        parameters.extend(prefix_parameters(
+            "lm_head",
+            self.lm_head.named_parameters(),
+        ));
+        parameters
+    }
+
+    fn named_parameters_mut(&mut self) -> Vec<(String, &mut Parameter)> {
+        let mut parameters = Vec::new();
+        parameters.extend(prefix_parameters(
+            "token_embedding",
+            self.token_embedding.named_parameters_mut(),
+        ));
+        parameters.extend(prefix_parameters(
+            "position_embedding",
+            self.position_embedding.named_parameters_mut(),
+        ));
+        for (index, block) in self.blocks.iter_mut().enumerate() {
+            parameters.extend(prefix_parameters(
+                &format!("blocks.{index}"),
+                block.named_parameters_mut(),
+            ));
+        }
+        parameters.extend(prefix_parameters(
+            "final_norm",
+            self.final_norm.named_parameters_mut(),
+        ));
+        parameters.extend(prefix_parameters(
+            "lm_head",
+            self.lm_head.named_parameters_mut(),
+        ));
+        parameters
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> GptConfig {
+        GptConfig {
+            vocab_size: 5,
+            context_length: 4,
+            d_model: 4,
+            heads: 2,
+            layers: 2,
+            mlp_ratio: 2,
+        }
+    }
+
+    #[test]
+    fn initialization_and_parameter_order_are_deterministic() {
+        let mut first = Gpt::new(config(), 31).unwrap();
+        let same = Gpt::new(config(), 31).unwrap();
+        let other = Gpt::new(config(), 32).unwrap();
+        let parameters = |model: &Gpt| {
+            model
+                .named_parameters()
+                .into_iter()
+                .map(|(name, parameter)| (name, parameter.tensor().to_vec()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(first.config(), config());
+        assert_eq!(parameters(&first), parameters(&same));
+        assert_ne!(parameters(&first), parameters(&other));
+
+        let values = parameters(&first);
+        let names: Vec<_> = first
+            .named_parameters_mut()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert!(names.iter().eq(values.iter().map(|(name, _)| name)));
+        assert_eq!(names.first().unwrap(), "token_embedding.weight");
+        assert_eq!(names.last().unwrap(), "lm_head.weight");
+        assert_eq!(names.len(), 37);
+    }
+
+    #[test]
+    fn sequence_forward_checks_shaped_logits_context_and_token_ids() {
+        let model = Gpt::new(config(), 7).unwrap();
+        assert_eq!(model.forward(&[0, 2, 4]).unwrap().shape(), &[3, 5]);
+        assert_eq!(model.forward(&[]).unwrap().shape(), &[0, 5]);
+        assert!(matches!(
+            model.forward(&[0; 5]),
+            Err(TensorError::ContextLength { length: 5, max: 4 })
+        ));
+        assert!(matches!(
+            model.forward(&[5]),
+            Err(TensorError::GatherIndex { index: 5, rows: 5 })
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_or_overflowing_dimensions() {
+        for config in [
+            GptConfig {
+                vocab_size: 0,
+                ..config()
+            },
+            GptConfig {
+                context_length: 0,
+                ..config()
+            },
+            GptConfig {
+                layers: 0,
+                ..config()
+            },
+            GptConfig {
+                mlp_ratio: 0,
+                ..config()
+            },
+            GptConfig {
+                mlp_ratio: usize::MAX,
+                ..config()
+            },
+            GptConfig {
+                layers: usize::MAX,
+                ..config()
+            },
+        ] {
+            assert!(matches!(
+                Gpt::new(config, 0),
+                Err(TensorError::InvalidGptConfig { .. })
+            ));
+        }
+        for config in [
+            GptConfig {
+                d_model: 0,
+                ..config()
+            },
+            GptConfig {
+                heads: 0,
+                ..config()
+            },
+            GptConfig {
+                heads: 3,
+                ..config()
+            },
+        ] {
+            assert!(matches!(
+                Gpt::new(config, 0),
+                Err(TensorError::HeadCount { .. })
+            ));
+        }
+    }
+}
