@@ -105,3 +105,27 @@ fn gpt_matches_fixed_logits_and_parameter_gradients() {
         &[0.056_087_03, 0.264_365_8, -0.131_107_73, -0.189_345_1],
     );
 }
+
+#[test]
+fn future_tokens_do_not_affect_earlier_logits_or_receive_gradients_from_them() {
+    let model = fixture_model();
+    let baseline = model.forward(&[1, 0, 1]).unwrap();
+    let changed = model.forward(&[1, 0, 2]).unwrap();
+    let prefix = model.forward(&[1, 0]).unwrap();
+    let baseline = baseline.to_vec();
+    let changed_values = changed.as_slice().unwrap();
+    assert_close(&baseline[..6], &changed_values[..6]);
+    assert_close(&baseline[..6], prefix.as_slice().unwrap());
+    assert!((baseline[6] - changed_values[6]).abs() > 0.01);
+
+    let seed =
+        Tensor::from_vec(&[3, 3], vec![0.6, -0.2, 0.9, -0.3, 0.5, 0.1, 0.0, 0.0, 0.0]).unwrap();
+    changed.backward_with(&seed).unwrap();
+    for (name, parameter) in model.named_parameters() {
+        if name == "token_embedding.weight" || name == "position_embedding.weight" {
+            let gradient = parameter.grad().unwrap().to_vec();
+            assert!(gradient[..8].iter().any(|&value| value.abs() > 1e-6));
+            assert_eq!(gradient[8..], [0.0; 4], "{name}");
+        }
+    }
+}
