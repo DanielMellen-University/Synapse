@@ -85,9 +85,45 @@ fn main() -> Result<(), TensorError> {
 }
 ```
 
+## Loss and optimizers
+
+Use `nn::cross_entropy` on raw logits with classes in the last dimension and one `i64` target per row in logical order. It averages the loss over rows whose targets differ from `ignore_index`. Empty or fully ignored batches return zero loss and zero gradients. `Tensor::softmax(axis)` and `Tensor::log_softmax(axis)` are available as differentiable tensor operations.
+
+The `optim` module provides `Sgd` with momentum and optional L2 weight decay, and `AdamW` with bias correction and decoupled weight decay. `clip_grad_norm` clips the gradients across all parameters, and `WarmupCosine` sets a learning rate from the step number. Each optimizer exposes its configuration and state. State is sorted by parameter name and contains shapes, row-major buffers, and AdamW update counts for future checkpointing.
+
+```rust
+use synapse::{
+    Tensor,
+    nn::{Linear, Module, cross_entropy},
+    no_grad,
+    optim::{AdamW, AdamWConfig, Optimizer, WarmupCosine, clip_grad_norm},
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let input = Tensor::from_vec(&[4, 1], vec![-2., -1., 1., 2.])?;
+    let targets = [0, 0, 1, 1];
+    let mut model = Linear::new(1, 2, true, 7)?;
+    let mut optimizer = AdamW::new(AdamWConfig::default())?;
+    let schedule = WarmupCosine::new(0.15, 0.02, 3, 30)?;
+    let loss = |model: &Linear| cross_entropy(&model.forward(&input)?, &targets, None);
+    let initial = no_grad(|| loss(&model))?.get(&[])?;
+
+    for step in 0..40 {
+        model.zero_grad();
+        loss(&model)?.backward()?;
+        clip_grad_norm(&model.parameters(), 1.0)?;
+        optimizer.set_learning_rate(schedule.learning_rate(step))?;
+        optimizer.step(model.named_parameters_mut())?;
+    }
+
+    assert!(no_grad(|| loss(&model))?.get(&[])? < initial);
+    Ok(())
+}
+```
+
 ## Testing
 
-CI checks formatting, runs Clippy with warnings denied, and runs the tests on stable Rust. Matmul tests compare the blocked scalar and available SIMD paths with the reference on dense and transposed inputs, partial tiles, and empty dimensions. The `gradcheck` utility compares autograd with central finite differences for tensor operations, individual layers, and a composed embedding, LayerNorm, and linear network. A training test verifies that updating the registered parameters reduces the network's loss.
+CI checks formatting, runs Clippy with warnings denied, and runs the tests on stable Rust. Matmul tests compare the blocked scalar and available SIMD paths with the reference on dense and transposed inputs, partial tiles, and empty dimensions. The `gradcheck` utility compares autograd with central finite differences for tensor operations, layers, and cross-entropy. Tests check SGD and AdamW against hand-computed updates and train a fixed-seed classifier with both optimizers.
 
 ```sh
 cargo +stable fmt --all -- --check

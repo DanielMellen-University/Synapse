@@ -2,6 +2,8 @@
 
 use crate::{Tensor, TensorError};
 
+pub use crate::tensor::cross_entropy;
+
 mod embedding;
 mod init;
 mod layer_norm;

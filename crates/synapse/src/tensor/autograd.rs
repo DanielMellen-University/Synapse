@@ -151,6 +151,23 @@ impl Tensor {
         }
     }
 
+    pub(crate) fn grad_id(&self) -> Option<usize> {
+        self.node.as_ref().map(|node| Arc::as_ptr(node).addr())
+    }
+
+    pub(crate) fn scale_grad(&self, scale: f64) {
+        if let Some(node) = &self.node
+            && let Some(gradient) = node.gradient.lock().unwrap().as_mut()
+        {
+            let values = gradient
+                .values()
+                .map(|value| (f64::from(value) * scale) as f32)
+                .collect();
+            *gradient = Self::from_vec(gradient.shape(), values)
+                .expect("scaling a gradient preserves its shape");
+        }
+    }
+
     /// Accumulates gradients starting with a gradient of one for a scalar output.
     pub fn backward(&self) -> Result<(), TensorError> {
         if self.rank() != 0 {

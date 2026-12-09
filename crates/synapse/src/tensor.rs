@@ -1,13 +1,16 @@
 use std::{error::Error, fmt, mem::size_of, sync::Arc};
 
 mod autograd;
+mod cross_entropy;
 mod elementwise;
 mod gather;
 mod gradcheck;
 mod matmul;
 mod reduction;
+mod softmax;
 
 pub use autograd::no_grad;
+pub use cross_entropy::cross_entropy;
 pub use gradcheck::{GradCheckError, GradCheckOptions, gradcheck};
 
 /// An `f32` tensor with immutable shared values and a strided layout.
@@ -65,6 +68,16 @@ pub enum TensorError {
     MatmulShape { left: Vec<usize>, right: Vec<usize> },
     /// Mean and maximum require at least one element on the reduced dimension.
     EmptyReduction,
+    /// Cross-entropy requires a nonempty last dimension of classes.
+    ClassShape { shape: Vec<usize> },
+    /// The number of targets must match the number of logit rows.
+    TargetCount { expected: usize, actual: usize },
+    /// A non-ignored target must be a valid zero-based class index.
+    TargetIndex {
+        row: usize,
+        target: i64,
+        classes: usize,
+    },
     /// Backward requires a tensor that tracks gradients.
     GradNotTracked,
     /// Backward without an explicit gradient requires a rank-zero output.
@@ -128,6 +141,20 @@ impl fmt::Display for TensorError {
                 )
             }
             Self::EmptyReduction => f.write_str("reduction requires at least one element"),
+            Self::ClassShape { shape } => {
+                write!(
+                    f,
+                    "expected a nonempty class dimension, got shape {shape:?}"
+                )
+            }
+            Self::TargetCount { expected, actual } => {
+                write!(f, "expected {expected} class targets, got {actual}")
+            }
+            Self::TargetIndex {
+                row,
+                target,
+                classes,
+            } => write!(f, "target {target} in row {row} is outside 0..{classes}"),
             Self::GradNotTracked => f.write_str("tensor does not track gradients"),
             Self::NonScalarBackward { shape } => {
                 write!(f, "backward requires a scalar output, got shape {shape:?}")
@@ -329,7 +356,7 @@ impl Tensor {
             })
     }
 
-    fn values(&self) -> impl Iterator<Item = f32> + '_ {
+    pub(crate) fn values(&self) -> impl Iterator<Item = f32> + '_ {
         let contiguous = self.is_contiguous();
         (0..self.len()).map(move |linear| {
             let offset = if contiguous {
