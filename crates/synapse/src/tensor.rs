@@ -5,6 +5,7 @@ mod cross_entropy;
 mod elementwise;
 mod gather;
 mod gradcheck;
+mod mask;
 mod matmul;
 mod reduction;
 mod softmax;
@@ -68,6 +69,8 @@ pub enum TensorError {
     MatmulShape { left: Vec<usize>, right: Vec<usize> },
     /// Batched matrix multiplication requires matching batch and inner dimensions.
     BatchedMatmulShape { left: Vec<usize>, right: Vec<usize> },
+    /// A causal mask needs trailing query and key axes.
+    CausalMaskShape { shape: Vec<usize> },
     /// Mean and maximum require at least one element on the reduced dimension.
     EmptyReduction,
     /// Cross-entropy requires a nonempty last dimension of classes.
@@ -146,6 +149,12 @@ impl fmt::Display for TensorError {
                 f,
                 "cannot multiply batches of matrices with shapes {left:?} and {right:?}"
             ),
+            Self::CausalMaskShape { shape } => {
+                write!(
+                    f,
+                    "expected query and key axes for causal mask, got shape {shape:?}"
+                )
+            }
             Self::EmptyReduction => f.write_str("reduction requires at least one element"),
             Self::ClassShape { shape } => {
                 write!(
