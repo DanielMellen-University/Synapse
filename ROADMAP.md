@@ -18,7 +18,7 @@ Done when linear, embedding, and LayerNorm layers pass fixed forward and gradien
 
 Done when numerically stable cross-entropy, SGD, and AdamW pass reference checks and both optimizers reduce loss on a small learning problem.
 
-## M5. Causal attention and GPT
+## M5. Causal attention and GPT (done)
 
 Done when multi-head causal self-attention and a GPT forward and backward pass match a fixed fixture and future tokens cannot affect earlier logits.
 
