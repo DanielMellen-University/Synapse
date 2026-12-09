@@ -58,9 +58,13 @@ Run `RAYON_NUM_THREADS=4 target/release/synapse bench 12` for training throughpu
 
 ## Project layout
 
-```text
-crates/synapse/     Rust library, CLI and tests
-docs/checkpoint.md   binary checkpoint format
-.github/workflows/  CI
-ROADMAP.md          milestones and completion checks
-```
+| Path | Contents |
+| --- | --- |
+| [crates/synapse](crates/synapse) | Rust library, CLI, tests, and benchmarks |
+| [docs](docs) | Library examples, checkpoint and GGUF formats, and CPU benchmark results |
+| [.github/workflows](.github/workflows) | CI |
+| [ROADMAP.md](ROADMAP.md) | Milestone completion criteria |
+| [CHANGELOG.md](CHANGELOG.md) | Changes in 1.0.0 |
+| [BACKLOG.md](BACKLOG.md) | Planned work |
+
+Synapse is available under the [MIT license](LICENSE).
