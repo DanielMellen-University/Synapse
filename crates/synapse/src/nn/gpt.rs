@@ -1,3 +1,4 @@
+use super::attention::LayerCache;
 use super::{
     Embedding, GPT_LAYER_NORM_EPSILON, LayerNorm, Linear, Module, Parameter, Sampling,
     TransformerBlock, prefix_parameters,
@@ -70,6 +71,38 @@ impl GptConfig {
     }
 }
 
+/// Attention keys and values for one sequence.
+#[derive(Debug)]
+pub struct GptCache {
+    config: GptConfig,
+    layers: Vec<LayerCache>,
+    position: usize,
+}
+
+impl GptCache {
+    /// Returns the number of tokens already evaluated.
+    pub fn len(&self) -> usize {
+        self.position
+    }
+
+    /// Returns whether the cache has no token history.
+    pub fn is_empty(&self) -> bool {
+        self.position == 0
+    }
+
+    /// Clears token history while keeping the allocated storage for reuse.
+    pub fn clear(&mut self) {
+        self.truncate(0);
+    }
+
+    fn truncate(&mut self, position: usize) {
+        for layer in &mut self.layers {
+            layer.truncate(position * self.config.d_model);
+        }
+        self.position = position;
+    }
+}
+
 /// A decoder-only GPT with token and position embeddings and a vocabulary projection.
 #[derive(Debug)]
 pub struct Gpt {
@@ -120,6 +153,51 @@ impl Gpt {
         self.config
     }
 
+    /// Creates empty attention storage for decoding a sequence with these weights.
+    pub fn new_cache(&self) -> GptCache {
+        GptCache {
+            config: self.config,
+            layers: (0..self.config.layers)
+                .map(|_| LayerCache::default())
+                .collect(),
+            position: 0,
+        }
+    }
+
+    /// Appends a sequence to the cache and returns logits for the appended tokens.
+    ///
+    /// Use a cache created for this model and clear it before using changed weights
+    /// or starting a new sequence. This inference path does not record gradients.
+    pub fn forward_cached(
+        &self,
+        tokens: &[usize],
+        cache: &mut GptCache,
+    ) -> Result<Tensor, TensorError> {
+        if cache.config != self.config {
+            return Err(TensorError::IncompatibleGptCache);
+        }
+        let start = cache.len();
+        let end = start.saturating_add(tokens.len());
+        self.check_context(end)?;
+        if tokens.is_empty() {
+            return Tensor::zeros(&[0, self.config.vocab_size]);
+        }
+        let output = no_grad(|| {
+            let mut hidden = self.embed(tokens, 1, tokens.len(), start)?;
+            for (block, layer_cache) in self.blocks.iter().zip(&mut cache.layers) {
+                hidden = block.forward_cached(&hidden, layer_cache)?;
+            }
+            self.project_logits(&hidden)?
+                .reshape(&[tokens.len(), self.config.vocab_size])
+        });
+        if output.is_ok() {
+            cache.position = end;
+        } else {
+            cache.truncate(start);
+        }
+        output
+    }
+
     /// Returns `new_tokens` greedy continuation IDs, excluding the prompt.
     /// Each step evaluates the full prefix without recording gradients.
     /// The combined length must fit within the configured context.
@@ -142,21 +220,8 @@ impl Gpt {
     ) -> Result<Vec<usize>, TensorError> {
         sampling.validate(self.config.vocab_size)?;
         let mut rng = SplitMix64(seed);
-        if prompt.is_empty() {
-            return Err(TensorError::EmptyPrompt);
-        }
-        let total = prompt.len().saturating_add(new_tokens);
-        let max = self.config.context_length;
-        if total > max {
-            return Err(TensorError::ContextLength { length: total, max });
-        }
+        let total = self.check_generation(prompt, new_tokens)?;
         let vocab_size = self.config.vocab_size;
-        if let Some(&index) = prompt.iter().find(|&&token| token >= vocab_size) {
-            return Err(TensorError::GatherIndex {
-                index,
-                rows: vocab_size,
-            });
-        }
 
         no_grad(|| {
             let mut tokens = Vec::with_capacity(total);
@@ -165,13 +230,40 @@ impl Gpt {
                 let logits = self.forward(&tokens)?;
                 let values = logits.as_slice().expect("GPT returns contiguous logits");
                 let row = &values[values.len() - vocab_size..];
-                if let Some(token) = row.iter().position(|value| !value.is_finite()) {
-                    return Err(TensorError::NonFiniteLogit { token });
-                }
-                tokens.push(sampling.select(row, &mut rng));
+                tokens.push(sample_row(sampling, row, &mut rng)?);
             }
             Ok(tokens.split_off(prompt.len()))
         })
+    }
+
+    /// Generates new tokens by processing the prompt once and reusing its keys and values.
+    /// Sampling and context validation match [`Gpt::generate`].
+    pub fn generate_cached(
+        &self,
+        prompt: &[usize],
+        new_tokens: usize,
+        sampling: Sampling,
+        seed: u64,
+    ) -> Result<Vec<usize>, TensorError> {
+        sampling.validate(self.config.vocab_size)?;
+        self.check_generation(prompt, new_tokens)?;
+        let mut generated = Vec::with_capacity(new_tokens);
+        if new_tokens == 0 {
+            return Ok(generated);
+        }
+        let mut rng = SplitMix64(seed);
+        let mut cache = self.new_cache();
+        let mut logits = self.forward_cached(prompt, &mut cache)?;
+        let vocab_size = self.config.vocab_size;
+        for step in 0..new_tokens {
+            let values = logits.as_slice().expect("GPT returns contiguous logits");
+            let token = sample_row(sampling, &values[values.len() - vocab_size..], &mut rng)?;
+            generated.push(token);
+            if step + 1 < new_tokens {
+                logits = self.forward_cached(&[token], &mut cache)?;
+            }
+        }
+        Ok(generated)
     }
 
     /// Returns `[batch, sequence, vocab_size]` logits for row-major token IDs.
@@ -182,27 +274,70 @@ impl Gpt {
         batch: usize,
         sequence: usize,
     ) -> Result<Tensor, TensorError> {
-        if sequence > self.config.context_length {
-            return Err(TensorError::ContextLength {
-                length: sequence,
-                max: self.config.context_length,
-            });
-        }
-        let tokens = self
-            .token_embedding
-            .forward_shaped(tokens, &[batch, sequence])?;
-        let positions: Vec<_> = (0..sequence).collect();
-        let positions = self.position_embedding.forward(&positions)?;
-        let mut hidden = tokens.add(&positions)?;
+        self.check_context(sequence)?;
+        let mut hidden = self.embed(tokens, batch, sequence, 0)?;
         for block in &self.blocks {
             hidden = block.forward(&hidden)?;
         }
-        let normalized = self.final_norm.forward(&hidden)?;
+        self.project_logits(&hidden)
+    }
+
+    fn project_logits(&self, hidden: &Tensor) -> Result<Tensor, TensorError> {
+        let normalized = self.final_norm.forward(hidden)?;
         match &self.lm_head {
             Some(head) => head.forward(&normalized),
             None => Linear::project(&normalized, self.token_embedding.weight(), None),
         }
     }
+
+    fn embed(
+        &self,
+        tokens: &[usize],
+        batch: usize,
+        sequence: usize,
+        first_position: usize,
+    ) -> Result<Tensor, TensorError> {
+        let tokens = self
+            .token_embedding
+            .forward_shaped(tokens, &[batch, sequence])?;
+        let positions: Vec<_> = (first_position..first_position + sequence).collect();
+        tokens.add(&self.position_embedding.forward(&positions)?)
+    }
+
+    fn check_generation(&self, prompt: &[usize], new_tokens: usize) -> Result<usize, TensorError> {
+        if prompt.is_empty() {
+            return Err(TensorError::EmptyPrompt);
+        }
+        let total = prompt.len().saturating_add(new_tokens);
+        self.check_context(total)?;
+        let vocab_size = self.config.vocab_size;
+        if let Some(&index) = prompt.iter().find(|&&token| token >= vocab_size) {
+            return Err(TensorError::GatherIndex {
+                index,
+                rows: vocab_size,
+            });
+        }
+        Ok(total)
+    }
+
+    fn check_context(&self, length: usize) -> Result<(), TensorError> {
+        let max = self.config.context_length;
+        if length > max {
+            return Err(TensorError::ContextLength { length, max });
+        }
+        Ok(())
+    }
+}
+
+fn sample_row(
+    sampling: Sampling,
+    logits: &[f32],
+    rng: &mut SplitMix64,
+) -> Result<usize, TensorError> {
+    if let Some(token) = logits.iter().position(|value| !value.is_finite()) {
+        return Err(TensorError::NonFiniteLogit { token });
+    }
+    Ok(sampling.select(logits, rng))
 }
 
 impl Module<[usize]> for Gpt {

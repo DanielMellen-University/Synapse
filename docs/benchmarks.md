@@ -28,3 +28,18 @@ Measured on an Intel Core i5-1135G7 with AVX-512 selected, four Rayon workers an
 | 64 × 192 × 768 | 7.03 | 14.54 |
 | 64 × 768 × 192 | 2.85 | 20.16 |
 | 32 × 32 × 32 | 1.33 | 7.70 |
+
+
+## GPT generation with a KV cache
+
+Compare the full-prefix reference with incremental decoding using a fixed
+two-layer model, a 20-byte prompt, and 32 generated tokens.
+
+```sh
+RAYON_NUM_THREADS=4 cargo run --locked --release -j 4 -p synapse --example kv_cache_bench
+```
+
+The example checks that both paths produce the same token IDs before timing.
+A local release run measured 224 tokens/s for full-prefix generation and
+1,914 tokens/s with the cache, an 8.53x speedup on this workload. The timing
+includes prompt evaluation for each request.

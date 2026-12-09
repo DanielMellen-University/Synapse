@@ -6,7 +6,7 @@ Items are ranked from highest priority within each section. Agents claim the low
 
 Axon is a new crate in this repo that loads a GPT trained with Synapse and answers text-generation requests over HTTP. The API is simple custom JSON, batching is continuous from the start, and the HTTP server is written from scratch on std TCP, with no axum or hyper. Axon needs Synapse v1.0 first, so there is a trained GPT and a settled checkpoint format. The KV cache changes Synapse's GPT code, so it lands before the server work.
 
-1. **KV cache.** Stores each layer's keys and values so every new token only computes its own attention. Done when cached and uncached generation match token for token on fixed prompts, and cached is faster.
+1. **KV cache (done).** Stores each layer's keys and values so every new token only computes its own attention. Done when cached and uncached generation match token for token on fixed prompts, and cached is faster.
 2. **Load Synapse models.** Loads GPT weights and config from a Synapse checkpoint or export. Done when Axon and Synapse give the same logits for one fixed token sequence.
 3. **Prompt tokenization.** Turns prompt text into token IDs with the same tokenizer Synapse trained with. Done when encoding then decoding a fixed string round-trips and matches Synapse.
 4. **HTTP/1.1 server from scratch.** Accepts TCP connections, parses request line, headers and body, writes responses. Done when curl GET and POST get the right status and body, including keep-alive.

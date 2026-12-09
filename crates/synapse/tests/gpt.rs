@@ -1,6 +1,6 @@
 use synapse::{
     Tensor,
-    nn::{Gpt, GptConfig, Module},
+    nn::{Gpt, GptConfig, Module, Sampling},
 };
 
 const CONFIG: GptConfig = GptConfig {
@@ -103,6 +103,91 @@ fn gpt_matches_fixed_logits_and_parameter_gradients() {
     assert_close(
         &gradient("blocks.0.mlp_down.bias"),
         &[0.056_087_03, 0.264_365_8, -0.131_107_73, -0.189_345_1],
+    );
+}
+
+#[test]
+fn cached_logits_match_a_full_pass_with_multiple_append_sizes() {
+    let model = fixture_model();
+    let full = model.forward(&TOKENS).unwrap().to_vec();
+    let mut cache = model.new_cache();
+    assert!(cache.is_empty());
+    for split in [1, 2, 3] {
+        let first = model.forward_cached(&TOKENS[..split], &mut cache).unwrap();
+        assert_eq!(cache.len(), split);
+        let second = model.forward_cached(&TOKENS[split..], &mut cache).unwrap();
+        let combined: Vec<_> = first.to_vec().into_iter().chain(second.to_vec()).collect();
+        assert_close(&combined, &full);
+        assert!(!first.requires_grad());
+        cache.clear();
+    }
+}
+
+#[test]
+fn cached_greedy_and_seeded_continuations_match_the_full_prefix() {
+    let sampling = Sampling::Temperature {
+        temperature: 0.8,
+        top_k: Some(4),
+    };
+    for tie_embeddings in [false, true] {
+        let model = Gpt::new(
+            GptConfig {
+                vocab_size: 9,
+                context_length: 32,
+                d_model: 16,
+                heads: 4,
+                layers: 3,
+                tie_embeddings,
+                ..CONFIG
+            },
+            23,
+        )
+        .unwrap();
+        for prompt in [&[1][..], &[2, 5, 0, 8][..], &[1, 6, 0, 1, 6][..]] {
+            for sampling in [Sampling::Greedy, sampling] {
+                for count in [0, 8, 32 - prompt.len()] {
+                    assert_eq!(
+                        model.generate_cached(prompt, count, sampling, 47).unwrap(),
+                        model.generate(prompt, count, sampling, 47).unwrap()
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            model.generate_cached(&[], 0, sampling, 0),
+            Err(synapse::TensorError::EmptyPrompt)
+        );
+    }
+}
+
+#[test]
+fn cache_preserves_history_after_rejected_tokens() {
+    let model = fixture_model();
+    let mut cache = model.new_cache();
+    model.forward_cached(&TOKENS[..1], &mut cache).unwrap();
+    assert!(
+        model
+            .forward_cached(&[CONFIG.vocab_size], &mut cache)
+            .is_err()
+    );
+    assert!(model.forward_cached(&[0; 3], &mut cache).is_err());
+    let other = Gpt::new(
+        GptConfig {
+            layers: 2,
+            ..CONFIG
+        },
+        2,
+    )
+    .unwrap();
+    assert!(matches!(
+        other.forward_cached(&[1], &mut cache),
+        Err(synapse::TensorError::IncompatibleGptCache)
+    ));
+    assert_eq!(cache.len(), 1);
+    let remaining = model.forward_cached(&TOKENS[1..], &mut cache).unwrap();
+    assert_close(
+        &remaining.to_vec(),
+        &model.forward(&TOKENS).unwrap().to_vec()[3..],
     );
 }
 

@@ -55,6 +55,8 @@ pub enum TensorError {
     HeadCount { features: usize, heads: usize },
     /// The model configuration has an invalid dimension.
     InvalidGptConfig { message: &'static str },
+    /// The cache and GPT have different dimensions.
+    IncompatibleGptCache,
     /// A sequence exceeds the configured context length.
     ContextLength { length: usize, max: usize },
     /// Generation requires at least one prompt token.
@@ -140,6 +142,7 @@ impl fmt::Display for TensorError {
                 "feature width {features} must be a nonzero multiple of head count {heads}"
             ),
             Self::InvalidGptConfig { message } => write!(f, "invalid GPT configuration: {message}"),
+            Self::IncompatibleGptCache => f.write_str("cache dimensions do not match this GPT"),
             Self::ContextLength { length, max } => {
                 write!(f, "sequence length {length} exceeds context length {max}")
             }
