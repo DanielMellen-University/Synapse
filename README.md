@@ -44,18 +44,17 @@ The output path for `export` must be new. The [Neuron export guide](docs/neuron-
 
 The library exposes tensors, autograd, trainable layers and optimizers, GPT, and the trainer. The [Rust library guide](docs/library.md) includes worked examples for each.
 
-## CPU benchmarks
+## Verification and performance
 
-Run the training and matrix benchmarks to measure throughput and peak resident memory. The fixed workloads and M7 results are in [docs/benchmarks.md](docs/benchmarks.md).
-
-## Testing
-
-CI checks formatting, runs Clippy with warnings denied, and runs the tests on stable Rust. Matmul tests compare the blocked scalar and available SIMD paths with the reference on dense and transposed inputs, partial tiles, and empty dimensions. The `gradcheck` utility compares autograd with central finite differences for tensor operations, layers, and cross-entropy. Tests check SGD and AdamW against hand-computed updates and train a fixed-seed classifier with both optimizers. GPT tests check fixed logits and gradients, causality, finite differences for every parameter in a tiny model, and memorization of a short sequence. CPU training tests check seeded batches, checkpoint round trips, exact resume equivalence, and decreasing validation loss.
+CI checks formatting, warnings, and tests with stable Rust. The suite covers finite-difference gradients, attention causality, optimizer reference updates, fixed-seed training, and checkpoint resume.
 
 ```sh
 cargo +stable fmt --all -- --check
 cargo +stable clippy --workspace --all-targets --locked -j 4 -- -D warnings
+RAYON_NUM_THREADS=4 cargo +stable test --workspace --locked -j 4
 ```
+
+Run `RAYON_NUM_THREADS=4 target/release/synapse bench 12` for training throughput and peak RSS. The [CPU benchmark guide](docs/benchmarks.md) includes the matrix benchmark, scalar and SIMD parity criteria, and measured M7 results.
 
 ## Project layout
 
