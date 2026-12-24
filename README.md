@@ -73,6 +73,14 @@ flowchart LR
     GGUF --> Neuron["Compatible Neuron loader"]
 ```
 
+## Scope and limits
+
+The CLI uses a fixed 1,390,272-parameter model with a 256-byte vocabulary
+and 32 positions. A UTF-8 character may use more than one position.
+Library callers can choose supported model dimensions; the CLI is not a
+front end for arbitrary pretrained models. Training uses the CPU, not a
+GPU or a distributed training system.
+
 ## Serve a Synapse checkpoint with Axon
 
 Build both binaries, train a small byte-level model, and start the server.
