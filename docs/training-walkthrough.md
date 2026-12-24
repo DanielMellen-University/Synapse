@@ -23,3 +23,13 @@ one split. Its targets are the input window shifted by one byte, so a
 The fixed CLI needs a corpus of at least 330 bytes to make validation
 possible. The toy corpus repeats the same line on both sides of the
 split; its held-out loss is not evidence of generalization.
+
+## What the model computes
+
+The [GPT implementation](../crates/synapse/src/nn/gpt.rs) builds token
+and learned position embeddings, sends them through
+[decoder blocks](../crates/synapse/src/nn/transformer.rs), and projects
+the final normalized activations to logits over 256 bytes. Causal
+attention limits each position to the current and earlier positions.
+The bundled configuration ties the token embedding and output
+projection weights, so they are not trained as unrelated tables.
