@@ -1,5 +1,6 @@
 # Synapse
 
+[![CI](https://github.com/DanielMellen-University/Synapse/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DanielMellen-University/Synapse/actions/workflows/ci.yml)
 [![License MIT](https://img.shields.io/badge/license-MIT-8fd19a)](LICENSE)
 
 Synapse trains small text models on a CPU. It is a Rust library and CLI
