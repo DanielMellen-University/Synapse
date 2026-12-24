@@ -60,3 +60,13 @@ state and a fingerprint of the original corpus. The resumed run
 starts at the saved count. It is checked against uninterrupted
 training under the same conditions; changing the corpus, machine or
 floating-point path is not covered by a promise of bitwise replay.
+
+## How five bytes become a sample
+
+The CLI uses greedy selection after loading the checkpoint. The
+prompt and requested continuation must fit the same context window.
+A token is one byte, not a character or a word. Printed text can
+replace invalid UTF-8; the demo's repeated prompt and short continuation
+are meant to show that the saved model loads, not to resemble a chat
+assistant. See [sampling](../crates/synapse/src/nn/sampling.rs) for the
+library's greedy and seeded options.
