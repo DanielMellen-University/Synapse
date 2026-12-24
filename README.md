@@ -117,7 +117,15 @@ cargo +stable clippy --workspace --all-targets --locked -j 4 -- -D warnings
 RAYON_NUM_THREADS=4 cargo +stable test --workspace --locked -j 4
 ```
 
-Run `RAYON_NUM_THREADS=4 target/release/synapse bench 12` for training throughput and peak RSS. The [CPU benchmark guide](docs/benchmarks.md) includes the matrix benchmark, scalar and SIMD parity criteria, and measured M7 results.
+## Performance
+
+The tensor code selects an AVX-512, AVX2 or scalar matrix kernel at
+runtime when available; Rayon provides parallel execution. The
+[CPU benchmark guide](docs/benchmarks.md) records the workload, worker
+count and reference CPU for published measurements. Training throughput,
+matrix product throughput and Axon request latency measure different
+work. Compare equal builds, inputs and thread counts rather than
+comparing the quick-start log to a benchmark table.
 
 ## Project layout
 
