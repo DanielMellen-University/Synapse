@@ -70,3 +70,12 @@ replace invalid UTF-8; the demo's repeated prompt and short continuation
 are meant to show that the saved model loads, not to resemble a chat
 assistant. See [sampling](../crates/synapse/src/nn/sampling.rs) for the
 library's greedy and seeded options.
+
+## Why the demo writes two files
+
+`model.syn` retains optimizer and resume state. `model.gguf` carries
+the model configuration and F32 tensors for a compatible Neuron
+loader, but is not a file you resume training from. The
+[export guide](neuron-export.md) names the compatible branch and its
+logit comparison; the quick start only verifies export, not interoperability
+with unrelated GGUF runtimes. Export refuses to replace an existing path.
