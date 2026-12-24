@@ -51,3 +51,12 @@ It does not consume the training sampler's random state. Compare losses
 on the same corpus, split and evaluation settings; changing the held-out
 bytes changes the question the number answers. The CLI runs validation
 at startup, on the configured interval and at the last update.
+
+## What makes resume repeatable
+
+The [checkpoint format](checkpoint.md) records the model, AdamW
+moments, completed update count, learning-rate schedule, batch RNG
+state and a fingerprint of the original corpus. The resumed run
+starts at the saved count. It is checked against uninterrupted
+training under the same conditions; changing the corpus, machine or
+floating-point path is not covered by a promise of bitwise replay.
