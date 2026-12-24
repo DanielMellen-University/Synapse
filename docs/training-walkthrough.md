@@ -98,3 +98,11 @@ workload and worker counts. In the training benchmark, the measured
 interval omits validation and checkpoint I/O. The matrix benchmark
 uses deterministic input shapes; its kernel speedups should not
 be read as end-to-end training speedups.
+
+## Replay the terminal recording
+
+The [terminal recording](synapse-cpu-demo.cast) contains an actual
+x86-64 Linux run of the same short train, resume, sample and export
+sequence with a fixed synthetic corpus and two Rayon workers. The
+command display uses short relative paths inside its temporary
+directory. No HTTP requests or external dataset were used.
