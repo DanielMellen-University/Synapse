@@ -73,6 +73,10 @@ flowchart LR
     GGUF --> Neuron["Compatible Neuron loader"]
 ```
 
+![Actual Synapse terminal output: two CPU updates, two resumed updates, a short sample and GGUF export](docs/synapse-cpu-demo.png)
+
+<sub>Captured from a real run on synthetic text. The short sample is not a quality claim.</sub>
+
 The [training walkthrough](docs/training-walkthrough.md) follows this
 example from the CLI into the model and explains the saved files.
 
