@@ -33,3 +33,13 @@ the final normalized activations to logits over 256 bytes. Causal
 attention limits each position to the current and earlier positions.
 The bundled configuration ties the token embedding and output
 projection weights, so they are not trained as unrelated tables.
+
+## What one update includes
+
+The [trainer](../crates/synapse/src/train.rs) clears accumulated
+gradients, draws batches from the training split and backpropagates
+cross-entropy. When accumulating multiple batches, it scales each
+gradient contribution by the reciprocal of the accumulation count.
+It clips the resulting parameter gradients before the optimizer step.
+A reported step is one optimizer update, not one token or one batch.
+The initial learning rate is zero under the warmup schedule.
