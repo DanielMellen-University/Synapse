@@ -89,3 +89,12 @@ own attention history and sampler while active. Batching can raise
 aggregate throughput without improving latency for each client;
 the [Axon benchmark](benchmarks.md#axon-continuous-batching)
 shows both measures for one local workload.
+
+## What the throughput log leaves out
+
+The demo shows per-update tokens per second, not end-to-end request
+latency. The [benchmark guide](benchmarks.md) names the measured
+workload and worker counts. In the training benchmark, the measured
+interval omits validation and checkpoint I/O. The matrix benchmark
+uses deterministic input shapes; its kernel speedups should not
+be read as end-to-end training speedups.
