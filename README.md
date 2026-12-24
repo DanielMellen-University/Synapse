@@ -88,29 +88,11 @@ keeps a resident model and batches requests at token boundaries. For local
 development, keep the listener on loopback; the HTTP server does not
 supply public-deployment authentication or TLS.
 
-Build both binaries, train a small byte-level model, and start the server.
-
-```sh
-cargo +stable build --workspace --release --locked -j 4
-demo_dir=$(mktemp -d)
-for i in $(seq 1 64); do printf '%s\n' 'hello world'; done > "$demo_dir/corpus.txt"
-RAYON_NUM_THREADS=4 target/release/synapse train "$demo_dir/corpus.txt" "$demo_dir/model.syn" --steps 2 --batch-size 1
-RAYON_NUM_THREADS=4 target/release/axon "$demo_dir/model.syn" 127.0.0.1:8080
-```
-
-From a second terminal, request an eight-token continuation.
-
-```sh
-curl --fail-with-body -H 'Content-Type: application/json' \
-  -d '{"prompt":"hello ","max_tokens":8,"seed":47}' \
-  http://127.0.0.1:8080/generate
-```
-
-Press Ctrl+C in the server terminal to let active requests finish before Axon exits.
-Run `scripts/axon-demo.sh` to train, send a complete request and a
-streaming request, and stop the server automatically. See the
-[HTTP API](docs/axon-api.md), [server design](docs/axon-design.md) and
-[benchmarks](docs/benchmarks.md#axon-continuous-batching).
+The [HTTP API](docs/axon-api.md) gives the request and streaming formats.
+The existing [Axon demo script](scripts/axon-demo.sh) builds the workspace,
+trains on disposable synthetic text and sends two requests to an
+OS-assigned loopback port. The CPU-only quick start above does not need
+Axon or an HTTP request.
 
 ## Rust library
 
