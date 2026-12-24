@@ -48,6 +48,12 @@ bytes for resume, and choose a new path for each GGUF export. Prompt and
 continuation share a 32-byte context. A few updates on repeated lines
 demonstrate the workflow, not the quality of a trained language model.
 
+The first run reports `parameters=1390272` and saves at step 2. The
+second starts at step 2 and logs updates 3 and 4. Sampling prints the
+prompt and five additional byte tokens; the export writes a separate
+`model.gguf`. The validation loss and throughput fields describe this
+run, not a benchmark or a guarantee for a different machine.
+
 ## Serve a Synapse checkpoint with Axon
 
 Build both binaries, train a small byte-level model, and start the server.
