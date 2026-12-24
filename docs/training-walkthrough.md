@@ -79,3 +79,13 @@ loader, but is not a file you resume training from. The
 [export guide](neuron-export.md) names the compatible branch and its
 logit comparison; the quick start only verifies export, not interoperability
 with unrelated GGUF runtimes. Export refuses to replace an existing path.
+
+## Where serving fits
+
+[Axon's design](axon-design.md) places HTTP work on connection
+workers and model execution on an inference worker. New requests
+take available slots at token-step boundaries. A slot keeps its
+own attention history and sampler while active. Batching can raise
+aggregate throughput without improving latency for each client;
+the [Axon benchmark](benchmarks.md#axon-continuous-batching)
+shows both measures for one local workload.
