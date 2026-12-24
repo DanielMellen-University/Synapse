@@ -12,3 +12,14 @@ the same byte vocabulary. The CLI fixes the context at 32, width at 192,
 and depth at three decoder blocks. Six heads give a width of 32 per
 head. Model configuration is serialized with the checkpoint so the
 inference path need not guess the parameter shapes.
+
+## From a corpus to one batch
+
+The [dataset](../crates/synapse/src/data/dataset.rs) reads the file bytes
+and holds back its final tenth, rounded down. The
+[batch sampler](../crates/synapse/src/data/batch.rs) picks a window from
+one split. Its targets are the input window shifted by one byte, so a
+32-position input needs at least 33 bytes in the corresponding split.
+The fixed CLI needs a corpus of at least 330 bytes to make validation
+possible. The toy corpus repeats the same line on both sides of the
+split; its held-out loss is not evidence of generalization.
