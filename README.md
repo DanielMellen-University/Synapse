@@ -102,9 +102,14 @@ organized around `tensor`, `nn`, `optim`, `data` and `train`. F32 storage,
 views, broadcasting, and reverse-mode differentiation live below the
 model and can be exercised without training the CLI model.
 
-## Verification and performance
+## Verification
 
-CI checks formatting, warnings, and tests with stable Rust. The suite covers finite-difference gradients, attention causality, optimizer reference updates, fixed-seed training, and checkpoint resume.
+Stable Rust CI checks formatting, warnings and the workspace test suite.
+The training tests compare gradients to finite differences, check that
+attention cannot see future tokens and compare uninterrupted and resumed
+training. Axon's tests exercise request handling, generation, and
+shutdown. These checks validate behavior on their fixtures; they do not
+measure model quality.
 
 ```sh
 cargo +stable fmt --all -- --check
