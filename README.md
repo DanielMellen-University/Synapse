@@ -96,7 +96,11 @@ Axon or an HTTP request.
 
 ## Rust library
 
-The library exposes tensors, autograd, trainable layers and optimizers, GPT, and the trainer. The [Rust library guide](docs/library.md) includes worked examples for each.
+Start with the [Rust library guide](docs/library.md) to build a tensor,
+differentiate a loss or configure a small GPT. The public crate is
+organized around `tensor`, `nn`, `optim`, `data` and `train`. F32 storage,
+views, broadcasting, and reverse-mode differentiation live below the
+model and can be exercised without training the CLI model.
 
 ## Verification and performance
 
