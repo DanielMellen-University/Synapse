@@ -134,6 +134,17 @@ matrix product throughput and Axon request latency measure different
 work. Compare equal builds, inputs and thread counts rather than
 comparing the quick-start log to a benchmark table.
 
+## Further reading
+
+- [Training walkthrough](docs/training-walkthrough.md): one run from
+  bytes to a model artifact.
+- [Checkpoint format](docs/checkpoint.md) and
+  [Neuron export](docs/neuron-export.md): what each saved file contains.
+- [Axon design](docs/axon-design.md) and [HTTP API](docs/axon-api.md):
+  how the local serving path handles prompts.
+- [Roadmap](ROADMAP.md), [changelog](CHANGELOG.md) and
+  [backlog](BACKLOG.md): finished milestones and planned work.
+
 ## Project layout
 
 | Path | Contents |
