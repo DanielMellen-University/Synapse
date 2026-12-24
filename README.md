@@ -2,9 +2,14 @@
 
 [![License MIT](https://img.shields.io/badge/license-MIT-8fd19a)](LICENSE)
 
-**A from-scratch neural network training framework for CPUs, written in Rust.**
+Synapse trains small text models on a CPU. It is a Rust library and CLI
+for following a training run from raw text to a saved checkpoint, then
+trying the same model through a sampler or a local HTTP server.
 
-Synapse is a Rust library and command-line tool for training small GPT models on a CPU. The CLI trains a 1.39M-parameter byte-level model from a text file, restores training from a checkpoint, and generates completions. Export the trained weights as GGUF for the [Neuron inference engine](https://github.com/DanielMellen-University/Neuron).
+The point is to make the pieces visible: how batches are drawn, where
+gradients go, what a checkpoint has to remember, and how tokens are
+served after training. The bundled model is for learning and experiments,
+not for general-purpose text generation.
 
 ## Features
 
