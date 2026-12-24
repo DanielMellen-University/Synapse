@@ -81,7 +81,12 @@ Library callers can choose supported model dimensions; the CLI is not a
 front end for arbitrary pretrained models. Training uses the CPU, not a
 GPU or a distributed training system.
 
-## Serve a Synapse checkpoint with Axon
+## Serve a checkpoint with Axon
+
+Axon loads the model weights from a `.syn` file, not a GGUF export. It
+keeps a resident model and batches requests at token boundaries. For local
+development, keep the listener on loopback; the HTTP server does not
+supply public-deployment authentication or TLS.
 
 Build both binaries, train a small byte-level model, and start the server.
 
