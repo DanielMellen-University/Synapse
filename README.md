@@ -131,10 +131,11 @@ comparing the quick-start log to a benchmark table.
 
 | Path | Contents |
 | --- | --- |
-| [crates/synapse](crates/synapse) | Rust library, CLI, tests, and benchmarks |
-| [crates/axon](crates/axon) | HTTP inference, continuous batching, and benchmarks |
-| [docs](docs) | Library examples, checkpoint and GGUF formats, and CPU benchmark results |
-| [.github/workflows](.github/workflows) | CI |
+| [Training CLI](crates/synapse/src/main.rs) | Train, resume, sample, export and benchmark commands |
+| [Trainer](crates/synapse/src/train.rs) | Batch updates and held-out validation |
+| [Tensor implementation](crates/synapse/src/tensor) | Autograd operations and CPU matrix kernels |
+| [Axon](crates/axon/src) | HTTP ingress, generation queue and resident GPT |
+| [CI workflow](.github/workflows/ci.yml) | Format, lint and workspace tests |
 | [ROADMAP.md](ROADMAP.md) | Milestone completion criteria |
 | [CHANGELOG.md](CHANGELOG.md) | Changes in 1.0.0 |
 | [BACKLOG.md](BACKLOG.md) | Planned work |
