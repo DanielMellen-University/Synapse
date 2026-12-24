@@ -43,3 +43,11 @@ gradient contribution by the reciprocal of the accumulation count.
 It clips the resulting parameter gradients before the optimizer step.
 A reported step is one optimizer update, not one token or one batch.
 The initial learning rate is zero under the warmup schedule.
+
+## What validation measures
+
+Validation draws from the held-out suffix using a separate fixed seed.
+It does not consume the training sampler's random state. Compare losses
+on the same corpus, split and evaluation settings; changing the held-out
+bytes changes the question the number answers. The CLI runs validation
+at startup, on the configured interval and at the last update.
