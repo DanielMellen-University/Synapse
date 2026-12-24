@@ -57,6 +57,22 @@ prompt and five additional byte tokens; the export writes a separate
 `model.gguf`. The validation loss and throughput fields describe this
 run, not a benchmark or a guarantee for a different machine.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    Text["Corpus bytes"] --> Data["Tokenizer and batch sampler"]
+    Data --> Train["Trainer: GPT, gradients, AdamW"]
+    Tensor["F32 tensors and CPU kernels"] --> Train
+    Train --> State["Synapse checkpoint (.syn)"]
+    State --> Train
+    State --> CLI["CLI sampling"]
+    State --> Axon["Axon HTTP and inference queue"]
+    Tensor --> Axon
+    State --> GGUF["F32 GGUF export"]
+    GGUF --> Neuron["Compatible Neuron loader"]
+```
+
 ## Serve a Synapse checkpoint with Axon
 
 Build both binaries, train a small byte-level model, and start the server.
