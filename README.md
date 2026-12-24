@@ -73,6 +73,9 @@ flowchart LR
     GGUF --> Neuron["Compatible Neuron loader"]
 ```
 
+The [training walkthrough](docs/training-walkthrough.md) follows this
+example from the CLI into the model and explains the saved files.
+
 ## Scope and limits
 
 The CLI uses a fixed 1,390,272-parameter model with a 256-byte vocabulary
