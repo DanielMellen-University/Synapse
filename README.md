@@ -12,13 +12,16 @@ gradients go, what a checkpoint has to remember, and how tokens are
 served after training. The bundled model is for learning and experiments,
 not for general-purpose text generation.
 
-## Features
+## What it does
 
-- Row-major F32 tensors, shared-storage views, broadcasting, and reverse-mode automatic differentiation.
-- Linear, embedding, and LayerNorm layers, stable cross-entropy, SGD, and AdamW.
-- A decoder-only GPT with learned positions, multi-head causal attention, and greedy or seeded sampling.
-- Deterministic byte batches, held-out validation, gradient accumulation and clipping, and exact checkpoint resume on the same machine.
-- Rayon and runtime-dispatched AVX-512, AVX2, or portable scalar matrix kernels. Rayon is the only direct dependency.
+- **Train:** a byte-level decoder with causal attention and learned
+  positions, using held-out validation, gradient accumulation and AdamW.
+- **Resume:** continue from an optimizer boundary on the same corpus,
+  restoring the scheduler and training RNG as well as the weights.
+- **Generate:** sample from the checkpoint with the CLI, or use Axon to
+  serve bounded requests with separate cached histories.
+- **Export:** write F32 GGUF in Synapse's architecture for a compatible
+  Neuron loader. This is separate from the resumable training file.
 
 ## Quick start
 
