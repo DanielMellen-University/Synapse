@@ -142,8 +142,8 @@ comparing the quick-start log to a benchmark table.
   [Neuron export](docs/neuron-export.md): what each saved file contains.
 - [Axon design](docs/axon-design.md) and [HTTP API](docs/axon-api.md):
   how the local serving path handles prompts.
-- [Roadmap](ROADMAP.md), [changelog](CHANGELOG.md) and
-  [backlog](BACKLOG.md): finished milestones and planned work.
+- [Roadmap](ROADMAP.md) and [changelog](CHANGELOG.md): finished milestones
+  and planned work.
 
 ## Project layout
 
@@ -156,6 +156,5 @@ comparing the quick-start log to a benchmark table.
 | [CI workflow](.github/workflows/ci.yml) | Format, lint and workspace tests |
 | [ROADMAP.md](ROADMAP.md) | Milestone completion criteria |
 | [CHANGELOG.md](CHANGELOG.md) | Changes in 1.0.0 |
-| [BACKLOG.md](BACKLOG.md) | Planned work |
 
 Synapse is available under the [MIT license](LICENSE).
